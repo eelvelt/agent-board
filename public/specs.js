@@ -1,0 +1,144 @@
+// The Specs tab: a map of how the project works, drawn from docs/map.md.
+import { layout, parseMap } from './map.js';
+import { esc, markdown } from './markdown.js';
+
+const READ = new Map(); // text -> parsed map, so a refresh doesn't read the same text again
+const read = (text) => {
+  if (!READ.has(text)) {
+    READ.clear();
+    READ.set(text, parseMap(text));
+  }
+  return READ.get(text);
+};
+
+const badge = (id) => `<span class="m-no${/\d/.test(id) ? '' : ' m-letter'}"><span class="visually-hidden">step </span>${esc(id)}</span>`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const list = (items) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : (items[0] ?? ''));
+
+/** `ui`: what the page lends: ic(name), href(route), say(line), folds. `item`: the part that is open. */
+export function specsHtml(d, r, item, ui) {
+  if (!d.map) return emptyHtml(d, r, ui);
+  const map = read(d.map.text);
+  const part = (slug) => map.parts.find((p) => p.slug === slug);
+  const chosen = item && part(item);
+  const inl = (text) => markdown(text, d.repo, { base: d.map.base }).replace(/^<p>|<\/p>$/g, '');
+  // A part is a link already, so a link in its text becomes plain text there.
+  const plain = (text) => inl(text).replace(/<\/?a\b[^>]*>/g, '');
+  const to = (p) => esc(ui.href({ project: r.project, view: 'specs', item: p.slug }));
+  const about = (slug) => ({ questions: map.questions.filter((q) => q.parts.includes(slug)), proposed: map.proposed.filter((q) => q.parts.includes(slug)) });
+
+  const label = (p) => {
+    const { questions, proposed } = about(p.slug);
+    const open = questions.length + proposed.length;
+    return `<strong>${esc(p.name)}${p.steps.map(badge).join('')}${open ? `<span class="m-chip">${open} open</span>` : ''}</strong><span class="m-mini">${plain(p.about)}</span>`;
+  };
+  const linkTo = (p, cls) => `<a class="${cls}" id="part-${esc(p.slug)}" href="${to(p)}"${p === chosen ? ' aria-current="true"' : ''}>${label(p)}</a>`;
+  const boxClass = (p) => `m-part ${p.outside ? 'm-out' : 'tone'}${p === chosen ? ' m-sel' : ''}`;
+  const side = (x, isRight) => {
+    // An arrow points to the part in the middle, or away from it.
+    const wires = x.wires.map((w) => `<span class="m-wire${w.toPart === isRight ? '' : ' m-left'}"><span>${w.step ? badge(w.step) : ''}${inl(w.text)}<span class="visually-hidden"> (from ${esc(part(w.from).name)} to ${esc(part(w.to).name)})</span></span></span>`).join('');
+    const box = linkTo(x.part, boxClass(x.part));
+    return `<div class="m-pair">${isRight ? `<div class="m-wires">${wires}</div>${box}` : `${box}<div class="m-wires">${wires}</div>`}</div>`;
+  };
+  const middle = (b) => {
+    const inside = b.part.inside.length ? `<ul class="m-areas">${b.part.inside.map((t) => `<li>${inl(t)}</li>`).join('')}</ul>` : '';
+    const children = b.children.length ? `<div class="m-in">${b.children.map((c) => linkTo(c, `m-part${c.outside ? ' m-out' : ''}${c === chosen ? ' m-sel' : ''}`)).join('')}</div>` : '';
+    return `<div class="${boxClass(b.part)} m-big">${linkTo(b.part, 'm-hit')}${inside}${children}</div>`;
+  };
+  const ARROW = { down: '<path d="M6 1v42M1 37l5 6 5-6"/>', up: '<path d="M6 45V3M1 9l5-6 5 6"/>' };
+  const down = (l) => `<span><svg viewBox="0 0 12 46" aria-hidden="true">${ARROW[l.isDown ? 'down' : 'up']}</svg>${l.step ? badge(l.step) : ''}<span>${inl(l.text)}<span class="visually-hidden"> (from ${esc(part(l.from).name)} to ${esc(part(l.to).name)})</span></span></span>`;
+  const { bands, other } = layout(map);
+  const drawing = `<div class="m-map${bands.length === 1 ? ' m-single' : ''}" role="group" aria-label="Map of the parts">${bands
+    .map(
+      (b, i) => `<div class="m-band"><div class="m-side">${b.left.map((x) => side(x, false)).join('')}</div><div class="m-mid">${middle(b)}</div><div class="m-side m-r">${b.right.map((x) => side(x, true)).join('')}</div></div>${
+        b.down.length ? `<div class="m-down">${b.down.map(down).join('')}</div>` : i < bands.length - 1 ? '<div class="m-down"></div>' : ''
+      }`,
+    )
+    .join('')}${other.length ? `<div class="m-also"><h3>Also connected</h3><ul>${other.map((l) => `<li>${l.step ? badge(l.step) : ''}${esc(part(l.from).name)} → ${esc(part(l.to).name)}: ${inl(l.text)}</li>`).join('')}</ul></div>` : ''}</div>`;
+
+  /* decisions and questions */
+  const nameOf = (slugs) => esc(slugs.map((s) => part(s).name).join(', '));
+  const number = (id) => (/^\d+$/.test(id) ? Number(id) : id);
+  const decisionLink = (x, word) => (x.url ? inl(`[${word} ${number(x.id)}](${x.url})`) : `${word} ${esc(number(x.id))}`);
+  const refOf = (id) => {
+    if (id === 'brief') return `<a href="${esc(ui.href({ project: r.project, view: 'home' }))}">From the brief</a>`;
+    const decided = map.decisions.find((x) => x.id === id);
+    const proposed = map.proposed.find((x) => x.id === id);
+    return decided ? decisionLink(decided, 'Decision') : proposed ? decisionLink(proposed, 'Proposal') : '';
+  };
+  const under = (slugs, ref) => `<span class="m-mini">${[nameOf(slugs), ref].filter(Boolean).join(' · ')}</span>`;
+  const qa = (x) => (x.q ? `<span class="m-q">${inl(x.q)}</span><span class="m-a">${inl(x.a)}</span>` : `<span class="m-a">${inl(x.a)}</span>`);
+  const card = (x) => `<li${chosen && x.parts.includes(chosen.slug) ? ' class="m-hot"' : ''}>${qa(x)}<div><span class="muted">${nameOf(x.parts)}</span>${decisionLink(x, 'Decision')}</div></li>`;
+  const decisions = `<section class="m-why"><h2>Why it is built this way</h2>${
+    map.decisions.length
+      ? `<p class="muted">${plural(map.decisions.length, 'technical decision')}.${chosen && map.decisions.some((x) => x.parts.includes(chosen.slug)) ? ` The marked ones are about ${esc(chosen.name)}.` : ''}</p><ul class="m-cards">${map.decisions.map(card).join('')}</ul>`
+      : '<p class="m-gap">No technical decisions yet. The architect writes them down together with the plan. Each one gets a card here, with the part it is about.</p>'
+  }</section>`;
+
+  const gaps = map.questions.filter((q) => q.ref === 'gap');
+  const questions = map.questions.filter((q) => q.ref !== 'gap');
+  const question = (q) => `<li>${inl(q.text)}${under(q.parts, refOf(q.ref))}</li>`;
+  const SHOWN = 4;
+  const rest = questions.length > SHOWN + 1 ? questions.slice(SHOWN) : [];
+  const anyOpen = map.questions.length + map.proposed.length;
+  const open = `<section class="m-open${anyOpen ? ' tone' : ' m-none'}"><h2>${ui.ic('ask')}Still open</h2>${anyOpen ? '' : '<p>Nothing is open now.</p>'}
+    ${map.proposed.map((x) => `<div class="m-prop"><strong>Proposed, not accepted yet</strong>${qa(x)}${under(x.parts, decisionLink(x, 'Proposal'))}</div>`).join('')}
+    ${gaps.map((q) => `<div class="m-prop"><strong>Not written down yet</strong><span class="m-a">${inl(q.text)}</span>${under(q.parts, '')}</div>`).join('')}
+    ${questions.length ? `<ul>${questions.slice(0, questions.length - rest.length).map(question).join('')}</ul>` : ''}
+    ${rest.length ? `<details class="rest" data-fold-id="specs/open"${ui.folds['specs/open'] ? ' open' : ''}><summary>${rest.length} more questions</summary><ul>${rest.map(question).join('')}</ul></details>` : ''}</section>`;
+
+  const steps = map.flows.length
+    ? `<aside class="m-steps" aria-label="The steps">${map.flows.map((f) => `<h2>${esc(f.title)}</h2><ol>${f.steps.map((s) => `<li>${badge(s.id)}<span><strong>${inl(s.title)}</strong> <span class="muted">${inl(s.text)}</span></span></li>`).join('')}</ol>`).join('')}</aside>`
+    : '<aside class="m-steps"><p class="muted">No steps are written down yet.</p></aside>';
+
+  const detail = () => {
+    const p = chosen;
+    const facts = (title, items, icon) => (items.length ? `<div><h3>${title}</h3><ul>${items.map((t) => `<li>${ui.ic(icon)}<span>${inl(t)}</span></li>`).join('')}</ul></div>` : '');
+    const talks = new Map();
+    for (const l of map.links) {
+      if (l.from !== p.slug && l.to !== p.slug) continue;
+      const other = l.from === p.slug ? l.to : l.from;
+      const t = talks.get(other) ?? { sends: [], receives: [] };
+      t[l.from === p.slug ? 'receives' : 'sends'].push(inl(l.text));
+      talks.set(other, t);
+    }
+    const talk = [...talks].map(([slug, t]) => `<li><a href="${to(part(slug))}">${esc(part(slug).name)}</a><span>${[t.sends.length ? `sends ${list(t.sends)}` : '', t.receives.length ? `receives ${list(t.receives)}` : ''].filter(Boolean).join('; ')}</span></li>`);
+    const inParts = map.parts.filter((c) => c.parent === p.slug);
+    const why = map.decisions.filter((x) => x.parts.includes(p.slug));
+    const { questions: asked, proposed } = about(p.slug);
+    const doing = map.flows.flatMap((f) => f.steps).filter((s) => p.steps.includes(s.id) || map.links.some((l) => l.step === s.id && [l.from, l.to].includes(p.slug)));
+    const stories = p.stories.map((key) => {
+      const e = d.epics.find((x) => x.key === key || x.name === key || x.name.startsWith(`${key} · `));
+      return `<li>${e ? `<a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${esc(e.key && !e.name.startsWith(e.key) ? `${e.key} · ${e.name}` : e.name)}</a>` : `${esc(key)} <span class="muted">(not found on GitHub)</span>`}</li>`;
+    });
+    return `<aside class="m-detail" aria-labelledby="detail-title"><a class="m-back" href="${esc(ui.href({ project: r.project, view: 'specs' }))}">${ui.ic('back')}Back to the steps</a>
+      <div><h2 id="detail-title" tabindex="-1">${esc(p.name)}</h2><p>${inl(p.about)}</p>${p.technical.length ? `<p class="muted">Technical name: ${p.technical.map(inl).join('; ')}</p>` : ''}${p.outside ? '<p class="muted">We don’t make this. It is already there.</p>' : ''}${p.parent ? `<p class="muted">Part of <a href="${to(part(p.parent))}">${esc(part(p.parent).name)}</a></p>` : ''}</div>
+      ${facts('What it does', p.does, 'check')}${facts('What it will never do', p.never, 'cross')}
+      ${p.inside.length || inParts.length ? `<div><h3>What is in it</h3><ul class="m-plain">${p.inside.map((t) => `<li>${inl(t)}</li>`).join('')}${inParts.map((c) => `<li><a href="${to(c)}">${esc(c.name)}</a></li>`).join('')}</ul></div>` : ''}
+      ${doing.length ? `<div><h3>Steps it takes part in</h3><ul class="m-does">${doing.map((s) => `<li>${badge(s.id)}<span>${inl(s.title)}</span></li>`).join('')}</ul></div>` : ''}
+      ${talk.length ? `<div><h3>What it talks to</h3><ul class="m-talk">${talk.join('')}</ul></div>` : ''}
+      ${why.length ? `<div><h3>Why it is like this</h3><ul class="m-plain">${why.map((x) => `<li>${inl(x.q || x.a)} ${decisionLink(x, 'Decision')}</li>`).join('')}</ul></div>` : ''}
+      ${asked.length + proposed.length ? `<p class="m-mark"><strong>${list([asked.length ? plural(asked.length, 'open question') : '', proposed.length ? plural(proposed.length, 'proposal') : ''].filter(Boolean))}</strong> about this part. See “Still open”.</p>` : ''}
+      ${p.text.length ? `<div><h3>The exact text</h3><ul class="m-plain">${p.text.map((t) => `<li>${inl(t)}</li>`).join('')}</ul></div>` : ''}
+      ${stories.length ? `<div><h3>Stories</h3><ul class="m-plain">${stories.join('')}</ul></div>` : ''}</aside>`;
+  };
+
+  const mistakes = map.problems.length
+    ? `<div class="notice m-notice"><p><strong>The map’s text has ${plural(map.problems.length, 'mistake')}.</strong> What could be read is drawn.</p><ul>${map.problems.map((p) => `<li>Line ${p.line}: ${esc(p.text)}</li>`).join('')}</ul></div>`
+    : '';
+  const draft = d.map.draft
+    ? `<div class="m-draft"><p><strong>This map is a draft.</strong> ${d.repo ? 'It is only on this computer. Let the architect check it and put it in the repository.' : 'It goes into the repository once there is one.'}</p>${d.repo ? ui.say(`/team ${d.code ?? d.id} check the specs map and put it in the repository`) : ''}</div>`
+    : '';
+  return `<div class="m-page"><header class="m-intro"><div><h1>How ${esc(d.name)} works</h1><p class="muted">Follow the numbers. Choose a part to see more.</p></div><p class="m-key muted"><span><i class="m-ours"></i>We make this</span><span><i class="m-theirs"></i>Already there, outside</span></p></header>
+    ${mistakes}<div class="m-view">${drawing}${chosen ? detail() : steps}${open}${decisions}</div>${draft}${d.map.url ? `<p class="muted m-source">From <a href="${esc(d.map.url)}" target="_blank" rel="noopener noreferrer">docs/map.md</a> on GitHub.</p>` : ''}</div>`;
+}
+
+function emptyHtml(d, r, ui) {
+  const step = d.steps?.find((s) => s.current);
+  const before = step && ['describe', 'brief', 'plan'].includes(step.id);
+  return `<div class="m-empty"><h1>No map yet</h1><p>Here you will see how ${esc(d.name)} works: the parts, what goes between them, the steps, and why it is built that way.</p>${
+    before
+      ? `<p>The architect draws it together with the plan, after you approve the brief. <strong>Now: ${esc(step.now)}.</strong> Paste this line in a new session in Claude desktop.</p>${ui.say(step.say)}<p><a href="${esc(ui.href({ project: r.project, view: 'home' }))}">Read the brief on Home</a></p>`
+      : `<p>The architect can make it from the specs and decisions in the repository. Paste this line in a new session in Claude desktop.</p>${ui.say(`/team ${d.code ?? d.id} make the specs map`)}`
+  }</div>`;
+}

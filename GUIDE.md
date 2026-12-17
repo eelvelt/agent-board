@@ -1,0 +1,253 @@
+# Step-by-step guide
+
+You have a team of AI agents and a board that shows what they do. You decide, they do the work. This guide takes you from an empty laptop to a finished ticket.
+
+Follow it from top to bottom the first time. Every grey box is something you paste.
+
+## The idea in one minute
+
+You talk to one agent: the **lead**. The lead helps you think and starts the others.
+
+| Who | What they do for you |
+|---|---|
+| Lead | Talks with you, writes the brief, starts the others |
+| Architect | Makes a short plan and cuts it into tickets |
+| Designer | Draws the screens |
+| Coder | Builds one ticket |
+| Reviewer | Checks the work before you look at it |
+| Scrum assistant | Tells you where things stand |
+
+Five words you will see a lot:
+
+- **Repository:** the project's folder on GitHub, with its whole history.
+- **Brief:** one page that says what you want, and what you don't want.
+- **Ticket:** one small piece of work. On GitHub it is called an issue.
+- **Epic:** a group of tickets that belong together.
+- **Pull request, or PR:** finished work that waits for your yes. **Merging** is saying yes.
+
+## Set up your laptop (only once)
+
+**The easy way:** let Claude do it. Open Claude desktop, go to the Code tab, start a new session in the folder where you keep your projects, and paste this:
+
+```text
+Set up the agent board on this computer for me. It is here: https://github.com/eelvelt/agent-board
+Read SETUP.md in that repository and do the steps with me, one at a time. Ask me before you install something or write outside the board's folder, and let me sign in myself. I'm not technical, so keep it simple.
+```
+
+**Or do it yourself**, with the steps below.
+
+Already see the board in your browser? Then this part is done. Go to "Start the board".
+
+**1. Install three programs.** Open PowerShell: press the Windows key, type `powershell`, press Enter. Paste these lines one by one, and press Enter after each.
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+```
+
+```powershell
+winget install Git.Git
+```
+
+```powershell
+winget install GitHub.cli
+```
+
+You also need the Claude desktop app. Close PowerShell afterwards and open it again, or it won't find the new programs.
+
+**2. Sign in to GitHub.** Paste this and follow the questions. Choose GitHub.com, HTTPS, and signing in with the browser.
+
+```powershell
+gh auth login
+```
+
+Do you have a work account and a private one? Run it once for each. Check it with this; you should see every account:
+
+```powershell
+gh auth status
+```
+
+**3. Get the board.** Open the folder where you keep your projects in File Explorer. Right-click an empty spot and choose "Open in Terminal". Then paste:
+
+```powershell
+git clone https://github.com/eelvelt/agent-board.git
+```
+
+**4. Give the agents their lead.** Go to the new `agent-board` folder in File Explorer. Right-click an empty spot and choose "Open in Terminal". Then paste:
+
+```powershell
+node team.mjs install
+```
+
+You should see "Installed". From now on you can type `/team` in Claude desktop.
+
+**5. Your own rules (optional).** Must the agents always or never do something, or use a certain account? Write it in a file `my-rules.md` in the folder `team`. It stays on your computer.
+
+## Start the board
+
+1. Open the `agent-board` folder in File Explorer.
+2. Double-click `start-board.cmd`.
+3. A black window opens, and the board appears in your browser.
+
+Leave the black window open: it is the board. Closing it stops the board. Nothing is lost, you just start it again.
+
+## Talk to the lead
+
+1. Open Claude desktop and go to the Code tab.
+2. Start a new session and choose the `agent-board` folder.
+3. Choose the model **Sonnet 5.5** with effort **medium**. It is quick and cheap to talk to.
+4. Open the project on the board and copy the line from **Home**. It is `/team` with the code of the project, for example:
+
+```text
+/team K7QF
+```
+
+5. Paste it. The lead looks up where you left off and goes on from there. Is the project new? Then it starts at the beginning.
+
+After that you just talk. You don't need `/team` again in the same session. Want something specific? Type it behind the code: `/team K7QF I have an idea`.
+
+## Start a new project from nothing
+
+You need an idea, nothing more. No repository, no plan.
+
+**1. Describe it.** On the board, click **+** next to the projects, then **Start a new project** and **Start project**. You get a line with a code. Paste it in Claude desktop and tell the lead what you want. You don't need a name yet: the lead helps you with that.
+
+You can also fill in something first. Write in your own words what it should be. Messy is fine.
+
+Did you already write something, such as a plan, an idea or a rough sketch in words? Choose that `.txt` or `.md` file under "Already wrote something?". It becomes the start of your brief. This is optional.
+
+Is there something that must always be true, whatever else changes? Put it under "What is non-negotiable?". For example: "Works without an account" or "No personal data leaves the Netherlands". Every agent gets that list, and only you can change it.
+
+**2. Work out the brief.** The project opens on Home, which shows the five stages, what to do now, and the line to copy. Paste it in a new session, as in "Talk to the lead". The lead asks you a few questions and writes one page.
+
+Keep Home open next to Claude. It follows along: a few seconds after you decide something it is there, marked "New" for a moment. Every part has its own place:
+
+| Tile | What it says |
+|---|---|
+| **Why** (blue) | What it is for, and for whom |
+| **Done when** (green) | How you will see that it works |
+| **What it is** and **What it is not** | The edges of the project |
+| **Still open** (yellow) | What you still have to choose, with the lead's advice apart from it |
+| **Non-negotiable** (orange) | What must always be true |
+| **Fixed choices** | What else is decided |
+
+Below the tiles is **The story**: what it will be like, told as a short story. Read it to someone who knows nothing about it. Does it sound like what you want? Then the brief is probably right.
+
+At the top you see which stage you are in, and the one thing to do now.
+
+Is something in the brief that you never decided? Tell the lead. It belongs under "Still open".
+
+**Got a drawing or a document? (optional)** Drop it in the chat with the lead, who saves it with the project. Or click **Add a file** under "Diagrams and notes" on Home. Click its name there to look at it. Click in a drawing to zoom in.
+
+| File | What it is for | On the board |
+|---|---|---|
+| `.bpmn` | A process, from Camunda Modeler | Drawn |
+| `.dmn` | Decision rules, from Camunda Modeler | Shown as a table |
+| `.mmd`, `.mermaid` | Mermaid, also for UML | Shown as text |
+| `.puml`, `.plantuml` | UML in PlantUML | Shown as text |
+| `.md`, `.txt` | Your own notes | Shown as text |
+
+You can also ask the lead to make one: "Draw this as a process". It stays under "Still open" until you say it is right.
+
+**3. Get a plan.** Say yes to the brief and the lead starts the architect. That can take a while. You get a plan of at most two pages. Read it on Home, under "Plan". The **Specs** tab shows the same as a drawing: the parts, what goes between them, and the choices as questions with an answer. Click a part to see more. Too big? Say "make it smaller". That is always allowed.
+
+**4. Make the repository.** The lead proposes a name and asks for your yes. After that your project is on GitHub, with a README that says what it is. From now on, Home shows that README.
+
+**5. Put the tickets on GitHub.** After your yes, the tickets appear on the board.
+
+That's the start. Home now shows what waits for you, and how far each part of the project is. Where each ticket is, you see on the Board.
+
+## Add a project that already exists
+
+1. Click **+** next to the projects.
+2. Find it under "Found on this computer" and click **Add**.
+3. Check the GitHub account: your work account for work, your private one for private projects.
+4. Click **Add project**.
+
+Is it not in the list? Choose **Another folder…** and paste the path. To get the path, right-click the folder in File Explorer and choose "Copy as path".
+
+Is it only on GitHub and not on your laptop yet? Ask the lead to clone it first.
+
+## Get a ticket built
+
+1. Open the project's Home. Under "Good to start next" you see which tickets are free.
+2. Tell the lead which one, for example:
+
+```text
+/team K7QF build SHOP-2
+```
+
+3. The lead asks one question: may the coder put the work on GitHub by itself? Say yes if you want a pull request. Say no if you want to see it on your laptop first.
+4. The ticket moves to **Building**. The agent is listed under the lead's session in Claude desktop. Open it there, or click the ticket and choose **Open in Claude**. See "Watch an agent think".
+5. When the pull request is there, the ticket moves to **Pre-review**. The lead starts the reviewer.
+
+For the architect, the reviewer and sometimes the designer, Claude asks you in the lead's session to allow a stronger model or more effort. Click **Allow**. Until then that agent only waits: it shows the lower setting and does nothing.
+
+## Watch an agent think
+
+Every agent, from coder to architect, has its own session under the lead's session in the list on the left. Open it to read along. The agent writes down how it understands the task, what it chooses and why.
+
+Do you want to see its thinking too? Open the menu in the title bar of that session and choose **Transcript view**, then the view with thinking. The agents try to set this themselves, but that only works while their session is open on your screen. You can choose a default for new sessions in the app's Settings.
+
+Too much text? Tell the lead who to mute: "Mute the coders", "Mute everyone" or "Mute this one". A muted agent stays in the list and still reports and asks questions. It only stops writing down its reasoning, which also costs less. "Unmute" turns it back on.
+
+## Decide
+
+A ticket in **Your review** is waiting for you. Click it and read the review report. Every finding says in plain words what is wrong and why it matters.
+
+- **Important:** should be fixed before you say yes.
+- **Minor:** real, but it can wait.
+- **Question:** only you or the coder can answer it.
+
+Then choose:
+
+- **Fix selected** sends the findings you ticked back to the coder. You can add a note.
+- **Approve and merge** puts the work in the project. It asks once more, because you can't undo it on the board.
+
+Is **Approve and merge** grey? The reason is written below it, for example that a check fails. Ask the lead to solve it.
+
+**Do you want to look yourself?** Open the pull request with the link in the ticket and write your comments on GitHub. Then click **My review is done** on the board. The lead reads your comments and brings them to the coder. The button merges nothing.
+
+For the lead to notice these buttons right away, it has to watch the board. It offers this. You can also say:
+
+```text
+Watch the board
+```
+
+## See how it works
+
+The **Specs** tab is a map of the project. Follow the numbers to see what happens. Click a part to see what it does, what it never does, and where the exact text is. Yellow is what is still open.
+
+No map yet? The tab has a line to copy that lets the architect make one.
+
+## Every day
+
+1. Start the board and open Home.
+2. Look at "Waiting for you" first. Others can't go on until you decide.
+3. Ask the lead what to do next.
+4. Stop whenever you like. Every agent leaves a handoff for the next one, so `/team` with the code goes on where you were. Only the reviewer gets none, because it has to look with fresh eyes.
+5. Archive sessions in Claude desktop when their work is done. A ticket without a pull request stays in **Building** as long as its session is open.
+
+## What protects you
+
+- Agents don't merge. Only your click does.
+- Nothing goes to GitHub without your yes.
+- The board only merges reviewed work whose checks pass.
+- Removing a project from the board deletes nothing.
+
+The first two are rules the agents get, not locks. So read what they ask before you say yes.
+
+## When something doesn't work
+
+| What you see | What to do |
+|---|---|
+| "The board's server is not running" | Double-click `start-board.cmd` again |
+| "Port 4317 is in use" | The board is already running. Open http://localhost:4317 |
+| "GitHub could not be read" | Run `gh auth status` in PowerShell. Is the account missing? Run `gh auth login` |
+| `/team` does nothing | Open a new session. Still nothing? Do step 4 of "Set up your laptop" again |
+| You moved the `agent-board` folder | Do step 4 of "Set up your laptop" again |
+| A ticket sits in Building and nothing happens | Open its session in Claude and ask where it is stuck, or ask the lead |
+| A ticket shows no agent | The session's name must start with the ticket's key, such as SHOP-2 |
+| The lead uses a model you don't want | Change it in `team/settings.json`. It counts from the next session |
+| You don't know what's going on | Ask the lead: "Explain it to me in three sentences" |
+
+There are no stupid questions to a lead. If an answer is too hard to follow, say so, and it has to explain it better.

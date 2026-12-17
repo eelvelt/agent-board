@@ -1,0 +1,12 @@
+{
+  "roles": {
+    "lead": { "model": "claude-sonnet-5-5", "effort": "medium" },
+    "architect": { "model": "claude-opus-5-5", "effort": "xhigh" },
+    "designer": { "model": "claude-opus-5-5", "effort": "medium" },
+    "coder": { "model": "claude-sonnet-5-5", "effort": "medium", "hard": { "model": "claude-opus-5-5", "effort": "high" } },
+    "reviewer": { "model": "claude-opus-5-5", "effort": "high" },
+    "scrum": { "model": "claude-haiku-5-5", "effort": "low" }
+  },
+  "mute": [],
+  "reviewRounds": 2
+}

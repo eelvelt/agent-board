@@ -1,0 +1,13 @@
+{
+  "name": "agent-board",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local board that shows what the agents are working on",
+  "scripts": {
+    "start": "node server.mjs",
+    "demo": "node server.mjs --demo",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=22" }
+}

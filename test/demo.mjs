@@ -1,0 +1,79 @@
+// Invented data that fills every column. Used by `npm run demo` and by the tests.
+// The demo moves one ticket every 20 seconds, to show cards changing column.
+
+const REPO = 'example/demo';
+const now = Date.now();
+const hours = (n) => new Date(now - n * 3600e3).toISOString();
+const sha = (c) => c.repeat(40);
+
+export function issue(number, title, over = {}) {
+  return {
+    number, title, url: `https://github.com/${REPO}/issues/${number}`, state: 'OPEN', stateReason: null,
+    body: '', createdAt: hours(50), updatedAt: hours(5), closedAt: null, labels: ['build'], ...over,
+  };
+}
+export function pull(number, title, over = {}) {
+  return {
+    number, title, url: `https://github.com/${REPO}/pull/${number}`, state: 'OPEN', isDraft: false, body: '',
+    createdAt: hours(4), updatedAt: hours(2), mergedAt: null, additions: 120, deletions: 14, changedFiles: 6,
+    baseRefName: 'main', mergeable: 'MERGEABLE', branch: `feature/pr-${number}`, headSha: sha('a'), closes: [], checks: [{ name: 'build', result: 'SUCCESS', url: null }], ...over,
+  };
+}
+export function session(id, title, over = {}) {
+  return {
+    id: `local_${id}`, title, branch: null, model: 'claude-sonnet-5-5', effort: 'medium', isArchived: false,
+    createdAt: now - 7200e3, lastActivityAt: now - 240e3, link: `claude://claude.ai/epitaxy/local_${id}`, ...over,
+  };
+}
+
+const MAP = '# When someone orders\n1. **Order.** A customer orders in the shop.\n2. **Pack.** The order goes to the warehouse.\n\n# Parts\n\n## Customer\nBuys things.\n- place: left, outside\n\n## Shop\nShows the products and takes the order.\n- place: middle\n- from Customer: order [1]\n- to Warehouse: what to pack [2]\n- stories: DEMO\n\n## Warehouse\nPacks the order.\n- place: right, outside\n\n# Decisions\n- 0001 Shop: Do I need an account to order? No. An email address is enough.\n\n# Open questions\n- Warehouse: How does it say that something is sold out? [gap]\n';
+
+const CLOSED = { state: 'CLOSED', stateReason: 'COMPLETED', closedAt: hours(20) };
+
+export function demoProject() {
+  const started = Date.now();
+  let merged = false;
+  const moved = () => Math.floor((Date.now() - started) / 20_000) % 2 === 1;
+  return {
+    project: { id: 'demo', name: 'Demo', code: 'D3M0', repo: REPO, dir: '.', designs: null },
+    fixes: {},
+    merge: () => (merged = true),
+    github: () => ({
+      readme: { path: 'README.md', url: `https://github.com/${REPO}/blob/main/README.md`, body: '# Demo shop\n\nAn invented web shop, to show how the board works.\n\n| Part | What it does |\n|---|---|\n| `web` | The shop itself |\n| `api` | Orders and accounts, see [the docs](docs/api.md) |\n' },
+      map: { url: `https://github.com/${REPO}/blob/main/docs/map.md`, text: MAP },
+      external: {},
+      issues: [
+        issue(1, 'DEMO-1 · Project skeleton', CLOSED),
+        issue(2, 'DEMO-2 · Sign-in page', { ...(merged ? { state: 'CLOSED', closedAt: new Date().toISOString() } : {}), body: '**Depends on:** #1\n\n## Done when\n\n- [ ] A user can sign in.\n- [ ] A wrong password says what to do next.' }),
+        issue(3, 'DEMO-3 · Order overview', { body: '**Depends on:** #1' }),
+        issue(4, 'DEMO-4 · Export orders to CSV', { body: '**Depends on:** #3' }),
+        issue(5, 'DEMO-5 · Search in orders', { body: '**Depends on:** #1' }),
+        issue(6, 'DEMO-6 · Email notifications', { labels: ['brief'], body: 'What it is: one email per new order.\n\nWhat it is not: a template editor.' }),
+        issue(7, 'DEMO-7 · Audit log', { body: '**Depends on:** #2, #3' }),
+        issue(8, 'DEMO · First release', { labels: ['epic'], body: '## Basics\n\n- [ ] #1\n- [ ] #2\n- [ ] #3\n\n## Extras\n\n- [ ] #4\n- [ ] #5\n- [ ] #7' }),
+      ],
+      prs: [
+        pull(11, 'DEMO-2 · Sign-in page', { closes: [2], branch: 'feature/demo-2-sign-in', ...(merged ? { state: 'MERGED', mergedAt: new Date().toISOString() } : {}) }),
+        ...(moved() ? [pull(12, 'DEMO-5 · Search in orders', { closes: [5], branch: 'feature/demo-5-search', checks: [{ name: 'build', result: 'IN_PROGRESS', url: null }] })] : []),
+        pull(10, 'DEMO-1 · Project skeleton', { closes: [1], state: 'MERGED', mergedAt: hours(20), branch: 'feature/demo-1' }),
+      ],
+    }),
+    briefs: () => [{ slug: 'returns', name: 'Returns', status: 'draft', epic: null, body: '## What it is not\n\n- A refund system.', path: 'data/demo/briefs/returns.md', updatedAt: hours(3) }],
+    sessions: () => [
+      session('demo2', 'DEMO-2: Sign-in page', { branch: 'feature/demo-2-sign-in' }),
+      session('review11', 'Review of PR #11', { branch: 'feature/demo-2-sign-in', model: 'claude-opus-5-5', effort: 'high' }),
+      session('demo5', 'DEMO-5: Search in orders', { branch: 'feature/demo-5-search' }),
+    ],
+    reports: () => ({
+      11: {
+        pr: 11, headSha: sha('a'), model: 'claude-opus-5-5', createdAt: hours(1), summary: 'Demo report. The page works, one message leaks information.',
+        checked: ['The diff against the ticket'],
+        findings: [{
+          severity: 'important', title: 'The error message tells whether an email address exists', plain: 'An unknown address and a wrong password give different messages.',
+          why: 'Anyone can use this to find out who has an account.', file: 'src/sign-in.ts', line: 42, code: "if (!user) return 'Unknown address';",
+          comment: 'Use the same message for an unknown address and a wrong password.', status: 'open',
+        }],
+      },
+    }),
+  };
+}

@@ -1,0 +1,148 @@
+// The lead's tool. Reads GitHub and local files; writes only in data/ and, for new and
+// connect, the list of projects in config.json.
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseMap } from './public/map.js';
+import { fixInstructions, reviewedInstructions } from './src/actions.mjs';
+import { readFixes, writeFix } from './src/fixes.mjs';
+import { readAccounts } from './src/github.mjs';
+import { readHandoffs } from './src/handoffs.mjs';
+import { readProject } from './src/project.mjs';
+import { findProject, newProject, put, readConfig, saveProjects } from './src/setup.mjs';
+import { renameProject, startProject, startSteps } from './src/start.mjs';
+import { findCard, openText, reportProblems, settingsProblems, startInstructions, statusText } from './src/team.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
+const USAGE = `A project is its code or its id.
+node team.mjs install                      makes /team available in Claude
+node team.mjs open <project>               where it stands, and what the last lead left
+node team.mjs status <project>
+node team.mjs start <architect|designer|coder|reviewer|scrum> <project> [ticket, pr-<number> or brief] [--hard] [--mute]
+node team.mjs check-report <project> <PR number>
+node team.mjs start architect <project> map
+                                        add: --lead <your model> <your effort>
+node team.mjs map <project> [file]         checks the map of the specs
+node team.mjs new ["<name>"]             starts a project without a repository, with an empty brief
+node team.mjs name <project> "<name>"
+node team.mjs connect <project> <folder> [GitHub account]
+node team.mjs watch [project]            waits until the user asks for a fix on the board
+node team.mjs fix-sent <project> <PR number>`;
+
+async function main() {
+  const args = process.argv.slice(2).filter((a) => !['--hard', '--mute'].includes(a));
+  // --lead <model> <effort>: what the session that starts the role runs on.
+  const at = args.indexOf('--lead');
+  const [, model, effort] = at < 0 ? [] : args.splice(at, 3);
+  const lead = at < 0 ? undefined : { model, effort };
+  const [command, ...rest] = args;
+  const { projects } = await readConfig(join(here, 'config.json'));
+  const projectOf = (id) => {
+    const p = findProject(projects, id);
+    if (!p) throw new Error(`Unknown project "${id ?? ''}". Choose from ${projects.map((x) => `${x.code ?? x.id} (${x.name})`).join(', ')}.`);
+    return p;
+  };
+
+  const status = async (project, board) => {
+    const file = join(here, 'data', project.id, 'last-status.json');
+    const last = await json(file).catch(() => null);
+    const text = [statusText({ name: project.name, ...board, before: last?.columns }), ...(last ? [`Last time: ${last.at}`] : []), ...board.problems.map((p) => `Problem: ${p}`)].join('\n\n');
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ at: new Date().toISOString(), columns: Object.fromEntries(board.cards.map((c) => [c.id, c.column])) }));
+    return text;
+  };
+
+  if (command === 'install') {
+    const file = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'skills', 'team', 'SKILL.md');
+    const old = await readFile(file, 'utf8').catch(() => null);
+    if (old && !old.includes('You are the lead of the user')) throw new Error(`There is already another skill called "team" in ${dirname(file)}. Nothing was changed.`);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, (await readFile(join(here, 'team', 'skill', 'SKILL.md'), 'utf8')).replaceAll('{{BOARD}}', here.replaceAll('\\', '/')));
+    console.log(`Installed: ${file}\nOpen a new session in Claude and type /team.`);
+  } else if (command === 'status') {
+    const project = projectOf(rest[0]);
+    console.log(await status(project, await readProject(project, here)));
+  } else if (command === 'open') {
+    const project = projectOf(rest[0]);
+    const board = await readProject(project, here);
+    const lead = await readFile(join(here, 'data', project.id, 'handoffs', 'lead.md'), 'utf8').catch(() => null);
+    console.log(openText({ project, steps: startSteps({ project, ...board }), briefs: board.briefs, plans: board.plans, lead, mapProblems: board.map && parseMap(board.map.text).problems, status: board.cards.some((c) => c.number != null) ? await status(project, board) : '', boardDir: here.replaceAll('\\', '/') }));
+  } else if (command === 'map') {
+    const project = projectOf(rest[0]);
+    const text = rest[1] ? await readFile(rest[1], 'utf8') : (await readProject(project, here)).map?.text;
+    if (!text) throw new Error(`${project.name} has no map yet.`);
+    const map = parseMap(text);
+    if (map.problems.length) throw new Error(`The map is not right yet:\n${map.problems.map((p) => `- Line ${p.line}: ${p.text}`).join('\n')}`);
+    console.log(`The map is right: ${map.parts.length} parts, ${map.decisions.length} decisions, ${map.questions.length} open questions.`);
+  } else if (command === 'name') {
+    const project = await renameProject(projectOf(rest[0]), rest.slice(1).join(' '), projects, here);
+    await saveProjects(join(here, 'config.json'), put(project));
+    console.log(`It is called ${project.name} now. Its code stays ${project.code}.`);
+  } else if (command === 'start') {
+    const [role, id, ref] = rest;
+    const settings = await json(join(here, 'team', 'settings.json'));
+    const wrong = settingsProblems(settings);
+    if (wrong.length) throw new Error(`team/settings.json: ${wrong.join('; ')}`);
+    const project = projectOf(id);
+    const board = role === 'scrum' ? { cards: [], briefs: [] } : await readProject(project, here);
+    const mapJob = role === 'architect' && ref?.toLowerCase() === 'map';
+    const brief = ref && board.briefs.find((b) => b.slug === ref.toLowerCase());
+    const card = ref && !brief ? findCard(board.cards, ref) : null;
+    if (ref && !brief && !card && !mapJob) throw new Error(`Nothing called "${ref}" in ${project.name}.`);
+    const hard = process.argv.includes('--hard');
+    console.log(JSON.stringify(startInstructions({ role, project, target: { card, brief }, parent: card?.epic ? board.briefs.find((b) => b.epic === card.epic) : null, settings, boardDir: here.replaceAll('\\', '/'), hard, lead, mute: process.argv.includes('--mute'), earlierReport: Boolean(card?.report), mapJob, handoffs: await readHandoffs(here, project.id) }), null, 2));
+  } else if (command === 'check-report') {
+    const project = projectOf(rest[0]);
+    const number = Number(rest[1]);
+    const report = await json(join(here, 'data', project.id, 'reviews', `${number}.json`));
+    const board = await readProject(project, here);
+    const pr = board.cards.find((c) => c.pr?.number === number)?.pr;
+    if (!pr) throw new Error(`PR #${number} is not on the board of ${project.name}.`);
+    const wrong = reportProblems(report, pr);
+    if (wrong.length) throw new Error(`The report is not right yet:\n- ${wrong.join('\n- ')}`);
+    console.log('The report is complete and about the latest commit.');
+  } else if (command === 'watch') {
+    const watched = rest[0] ? [projectOf(rest[0])] : projects;
+    // Ends at the first request, which wakes the session that started this in the background.
+    for (;;) {
+      const found = [];
+      for (const project of watched) {
+        const fresh = Object.values(await readFixes(here, project.id)).filter((f) => f.status === 'new');
+        if (!fresh.length) continue;
+        const { cards } = await readProject(project, here);
+        for (const fix of fresh) {
+          const card = cards.find((c) => c.pr?.number === fix.pr);
+          if (card?.fix) found.push((fix.kind === 'reviewed' ? reviewedInstructions : fixInstructions)({ project, card, fix, boardDir: here.replaceAll('\\', '/') }));
+          else await writeFix(here, project.id, { ...fix, status: 'outdated' });
+        }
+      }
+      if (found.length) return console.log(JSON.stringify(found, null, 2));
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  } else if (command === 'new') {
+    const project = await startProject({ name: rest.join(' ') }, projects, here);
+    await saveProjects(join(here, 'config.json'), put(project));
+    console.log(`${project.name} is on the board with code ${project.code}. Its brief: ${join(here, 'data', project.id, 'briefs', `${project.id}.md`).replaceAll('\\', '/')}`);
+  } else if (command === 'connect') {
+    const [id, dir, account] = rest;
+    const project = await newProject({ connect: projectOf(id).id, dir, account }, projects, await readAccounts());
+    await readProject(project, here); // fails here if GitHub can't be read with this account
+    await saveProjects(join(here, 'config.json'), put(project));
+    console.log(`${project.name} now works with ${project.repo}, as ${project.account ?? 'the active account'}.`);
+  } else if (command === 'fix-sent') {
+    const project = projectOf(rest[0]);
+    const fix = (await readFixes(here, project.id))[Number(rest[1])];
+    if (!fix) throw new Error(`There is no fix request for PR #${rest[1]}.`);
+    await writeFix(here, project.id, { ...fix, status: 'sent', sentAt: new Date().toISOString() });
+    console.log('Noted on the board.');
+  } else {
+    throw new Error(USAGE);
+  }
+}
+
+main().catch((e) => {
+  console.error(e.message);
+  process.exitCode = 1;
+});

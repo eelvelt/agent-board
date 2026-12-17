@@ -1,0 +1,154 @@
+// Talks to GitHub through the GitHub CLI. Everything here reads, except mergePr.
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { latestChecks } from './board.mjs';
+
+const run = promisify(execFile);
+
+/** Uses the project's own account, whichever one is active in the GitHub CLI. */
+const tokens = new Map();
+async function gh(args, account) {
+  const env = { ...process.env };
+  if (account) {
+    if (!tokens.has(account)) {
+      const { stdout } = await run('gh', ['auth', 'token', '--user', account], { windowsHide: true }).catch(() => {
+        throw new Error(`The GitHub CLI is not signed in as ${account}. Run: gh auth login`);
+      });
+      tokens.set(account, stdout.trim());
+    }
+    env.GH_TOKEN = tokens.get(account);
+    delete env.GITHUB_TOKEN;
+  }
+  return (await run('gh', args, { env, maxBuffer: 64 << 20, timeout: 60_000, windowsHide: true })).stdout;
+}
+
+/** The accounts the GitHub CLI is signed in with: [{ login, active }]. */
+export async function readAccounts() {
+  try {
+    const { stdout } = await run('gh', ['auth', 'status', '--json', 'hosts'], { windowsHide: true, timeout: 20_000 });
+    return (JSON.parse(stdout).hosts['github.com'] ?? []).filter((a) => a.state === 'success').map(({ login, active }) => ({ login, active }));
+  } catch {
+    return [];
+  }
+}
+
+const lastLine = (e) => (e.stderr || e.message).trim().split('\n').pop();
+
+export const mergeArgs = ({ repo, number, headSha, subject, body }) => ['pr', 'merge', String(number), '--repo', repo, '--squash', '--match-head-commit', headSha, '--subject', subject, '--body', body];
+
+/** The README as GitHub has it on the default branch, or null. */
+export async function readReadme(repo, account) {
+  try {
+    const { path, url, content } = JSON.parse(await gh(['api', `repos/${repo}/readme`, '--jq', '{path, url: .html_url, content}'], account));
+    return { path, url, body: Buffer.from(content, 'base64').toString('utf8') };
+  } catch {
+    return null;
+  }
+}
+
+/** docs/map.md on the default branch, for the Specs tab, or null. */
+export async function readMap(repo, account) {
+  try {
+    const { url, content } = JSON.parse(await gh(['api', `repos/${repo}/contents/docs/map.md`, '--jq', '{url: .html_url, content}'], account));
+    return { url, text: Buffer.from(content, 'base64').toString('utf8') };
+  } catch {
+    return null;
+  }
+}
+
+/** The full messages of a PR's commits, oldest first. */
+export async function commitMessages({ repo, account }, number) {
+  const out = await gh(['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--jq', '[.[].commit.message]'], account);
+  return JSON.parse(out);
+}
+
+/** Squash-merges a PR, only if it is still at `headSha`. */
+export async function mergePr({ repo, account }, merge) {
+  try {
+    await gh(mergeArgs({ repo, ...merge }), account);
+  } catch (e) {
+    throw new Error(`GitHub did not merge it: ${lastLine(e)}`);
+  }
+}
+
+async function graphql(query, vars, account) {
+  const args = ['api', 'graphql', '-f', `query=${query}`];
+  for (const [k, v] of Object.entries(vars)) {
+    if (v != null) args.push(typeof v === 'number' ? '-F' : '-f', `${k}=${v}`);
+  }
+  try {
+    return JSON.parse(await gh(args, account)).data;
+  } catch (e) {
+    throw new Error(`GitHub could not be read: ${lastLine(e)}`);
+  }
+}
+
+const ISSUES = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  issues(first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor}
+    nodes{number title url state stateReason body createdAt updatedAt closedAt labels(first:20){nodes{name}}
+      subIssues(first:50){nodes{number repository{nameWithOwner}}}}}}}`;
+
+const PRS = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  pullRequests(first:50,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor}
+    nodes{number title url state isDraft body createdAt updatedAt mergedAt mergeable baseRefName headRefName headRefOid additions deletions changedFiles
+      closingIssuesReferences(first:20){nodes{number repository{nameWithOwner}}}
+      commits(last:1){nodes{commit{statusCheckRollup{contexts(first:50){nodes{
+        ... on CheckRun{name conclusion status detailsUrl startedAt checkSuite{workflowRun{event workflow{name}}}}
+        ... on StatusContext{context state targetUrl}}}}}}}}}}}`;
+
+async function pages(query, repo, field, account) {
+  const [owner, name] = repo.split('/');
+  const out = [];
+  let after = null;
+  do {
+    const page = (await graphql(query, { owner, name, after }, account)).repository[field];
+    out.push(...page.nodes);
+    after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (after);
+  return out;
+}
+
+export async function readRepo(repo, account) {
+  const [issues, prs] = await Promise.all([pages(ISSUES, repo, 'issues', account), pages(PRS, repo, 'pullRequests', account)]);
+  return {
+    issues: issues.map((i) => ({
+      ...i,
+      labels: i.labels.nodes.map((l) => l.name),
+      subIssues: i.subIssues.nodes.map((s) => ({ repo: s.repository.nameWithOwner, number: s.number })),
+    })),
+    prs: prs.map(({ headRefName, headRefOid, closingIssuesReferences, commits, ...p }) => ({
+      ...p,
+      branch: headRefName,
+      headSha: headRefOid,
+      closes: closingIssuesReferences.nodes
+        .filter((n) => n.repository.nameWithOwner.toLowerCase() === repo.toLowerCase())
+        .map((n) => n.number),
+      checks: latestChecks((commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? []).map((c) => ({
+        name: c.name ?? c.context,
+        source: [c.checkSuite?.workflowRun?.workflow.name, c.checkSuite?.workflowRun?.event].join('/'),
+        startedAt: c.startedAt ?? null,
+        result: c.conclusion ?? c.state ?? c.status,
+        url: c.detailsUrl ?? c.targetUrl,
+      }))),
+    })),
+  };
+}
+
+/** State and title of issues in other repositories. One that can't be read is left out. */
+export async function readExternal(refs, account) {
+  const found = {};
+  await Promise.all(
+    refs.map(async (r) => {
+      const [owner, name] = r.repo.split('/');
+      const q = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issueOrPullRequest(number:$n){
+        ... on Issue{title state} ... on PullRequest{title state}}}}`;
+      try {
+        const it = (await graphql(q, { owner, name, n: r.number }, account)).repository.issueOrPullRequest;
+        found[`${r.repo}#${r.number}`.toLowerCase()] = { title: it.title, state: it.state === 'MERGED' ? 'CLOSED' : it.state };
+      } catch {
+        /* shown as unknown on the board */
+      }
+    }),
+  );
+  return found;
+}

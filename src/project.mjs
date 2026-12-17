@@ -1,0 +1,36 @@
+// Reads everything about one project and turns it into a board. Used by the server and by team.mjs.
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { buildBoard, externalRefs } from './board.mjs';
+import { readExternal, readMap, readReadme, readRepo } from './github.mjs';
+import { readFixes } from './fixes.mjs';
+import { readBriefs, readReports, readSessions } from './local.mjs';
+import { readPlans } from './start.mjs';
+
+/** A project that has no repository yet works from its own folder in data/. */
+export const dirOf = (project, root) => project.dir ?? join(root, 'data', project.id);
+
+/** A map that is not in the repository yet. */
+export const mapFile = (root, id) => join(root, 'data', id, 'map.md');
+/** The map the Specs tab shows: the repository's own, otherwise the draft on this computer. */
+export function mapOf({ repo }, map, draft) {
+  if (map) return { text: map.text, url: map.url, base: map.url, draft: false };
+  return draft ? { text: draft, url: null, base: repo ? `https://github.com/${repo}/blob/HEAD/docs/map.md` : null, draft: true } : null;
+}
+
+export async function readGitHub({ repo, account }) {
+  if (!repo) return { issues: [], prs: [], external: {}, readme: null, map: null };
+  const [{ issues, prs }, readme, map] = await Promise.all([readRepo(repo, account), readReadme(repo, account), readMap(repo, account)]);
+  return { issues, prs, readme, map, external: await readExternal(externalRefs(issues, repo), account) };
+}
+
+export async function readLocal(project, root) {
+  const data = join(root, 'data', project.id);
+  const [sessions, review, briefs, fixes, plans, mapDraft] = await Promise.all([readSessions(dirOf(project, root)), readReports(join(data, 'reviews')), readBriefs(join(data, 'briefs')), readFixes(root, project.id), readPlans(root, project.id), readFile(mapFile(root, project.id), 'utf8').catch(() => null)]);
+  return { ...sessions, reports: review.reports, problems: review.problems, briefs, fixes, plans, mapDraft };
+}
+
+export async function readProject(project, root) {
+  const [gh, local] = await Promise.all([readGitHub(project), readLocal(project, root)]);
+  return { problems: local.problems, briefs: local.briefs, plans: local.plans, map: mapOf(project, gh.map, local.mapDraft), ...buildBoard({ repo: project.repo ?? '', ...gh, ...local }) };
+}

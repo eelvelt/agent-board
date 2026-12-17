@@ -1,0 +1,41 @@
+<!--
+The map on the Specs tab, in docs/map.md. Plain words for someone who doesn't read code; technical
+names only after "technical:". Check it with: node team.mjs map <project> <file>
+-->
+# When something happens
+1. **Something comes in.** Who or what starts it, in one sentence.
+2. **It is handled.** What happens then.
+
+# When someone changes something
+A. **Set it up.** What a person does, in one sentence.
+
+# Parts
+
+## Outside system
+What it is to us, in one sentence.
+- place: left, outside
+
+## Our part
+What it does, in one sentence.
+- place: middle
+- steps: 2 A
+- technical: The.Name.In.Code
+- does: One thing it does.
+- never: One thing it will never do.
+- from Outside system: what comes in [1]
+- text: [Spec 1, the name of the section](spec.md)
+- stories: KEY
+
+## A piece of it
+What it does, in one sentence.
+- place: in Our part
+
+# Decisions
+- [0001](adr/0001-name.md) Our part: A question the user would ask? The answer, in one or two sentences.
+
+# Proposed
+- [0002](adr/0002-name.md) Our part: A question? The answer that is proposed.
+
+# Open questions
+- Our part: What is not decided yet? [0002]
+- Our part: What is not written down anywhere? [gap]

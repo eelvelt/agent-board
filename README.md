@@ -1,0 +1,182 @@
+# Agent board
+
+A local board that shows what the agents are working on, per project, and the team that does the work. The board only changes something when you click.
+
+![The board, with invented tickets](docs/board.png)
+
+## Set it up with Claude
+
+Open Claude desktop, go to the Code tab, start a new session in the folder where you keep your projects, and paste this:
+
+```text
+Set up the agent board on this computer for me. It is here: https://github.com/eelvelt/agent-board
+Read SETUP.md in that repository and do the steps with me, one at a time. Ask me before you install something or write outside the board's folder, and let me sign in myself. I'm not technical, so keep it simple.
+```
+
+Claude installs what is missing, after your yes, and helps you add your first project. Rather do it yourself? Follow the [step-by-step guide](GUIDE.md).
+
+You need the Claude desktop app with a plan that has Claude Code, and a GitHub account. It is made for and tested on Windows. The board should also run on a Mac with `npm start`, but nobody has tried that yet.
+
+## What stays on your computer
+
+Your projects, briefs, plans, handoffs and review reports are in `config.json` and `data/`. Your own rules for the agents are in `team/my-rules.md`. Git ignores all of these, so a `git push` doesn't take them along. The board only listens on your own computer, and reads GitHub with the GitHub CLI's sign-in. It has no tracking and no dependencies.
+
+To get a newer version, run `git pull` in the folder and start the board again.
+
+## Start
+
+```powershell
+.\start-board.ps1
+```
+
+Or double-click `start-board.cmd`. It opens http://localhost:4317. The board needs Node 22 or newer and a signed-in GitHub CLI (`gh auth status`).
+
+`npm run demo` starts a second board on port 4318 with invented tickets in every column. One ticket moves every 20 seconds.
+
+## Home
+
+Every project opens on Home: what it is and why, what waits for you, and how far each part is. A part is an epic; its line is the first paragraph of the epic. The description is the first paragraph of the README on GitHub's default branch. The story is the part "## The story" of the brief, or of the README. Briefs, plans and the whole README are below it, folded.
+
+Home gives the headings of `team/templates/brief.md` their own tiles. Another heading gets a tile at the bottom. A list shows with icons; anything else shows as written. In "Open questions", the text after "Recommendation:" shows as the lead's advice. Lines from the template that nobody filled in are left out. As long as a brief is a draft, Home reads it every 3 seconds, and marks what came in while the page was open as "New" for two minutes.
+
+Diagrams and notes belong to a brief and are optional: `data/<project>/briefs/<brief>/*.bpmn`, `.dmn`, `.mmd`, `.mermaid`, `.puml`, `.plantuml`, `.md` or `.txt`, at most 2 MB. Add them on Home, or put them in the folder. The board draws BPMN, shows DMN as tables and the others as text. A file that is named under "Open questions" shows there. "Remove from brief" moves a file to the folder `removed`. An approved brief can't get or lose files on the board.
+
+Every role that starts from a brief, or from a ticket in a brief's epic, gets the non-negotiables and the diagrams in its instructions.
+
+A project can start without a repository: **+**, then **Start a new project**. That makes `data/<project>/briefs/<project>.md`, and Home shows the brief and its stage until there are tickets. A `.txt` or `.md` file can be the start: its text goes in the brief under "In your own words", with headings as bold lines, and the file itself is kept with the brief. The lead connects the repository with `node team.mjs connect`, or you do it on Home.
+
+## Project codes
+
+Every project has a generated code in `config.json`, shown on Home and in the projects window. `/team <code>` starts the lead, who runs `node team.mjs open <code>`: it prints the stage, the briefs, what waits and the last lead's handoff. The id works too. A project can start without a name; `node team.mjs name <code> "<name>"` gives it one. The code and the folder in `data/` stay the same.
+
+## Handoffs
+
+Every agent leaves `data/<project>/handoffs/<ticket>.md` for the next one, in the format of `team/templates/handoff.md`. `<ticket>-design`, `plan-<brief>`, `map` and `lead` are the others. `node team.mjs start` names the ones to read: those of the ticket, of the tickets it depends on, and of the plan. The reviewer gets none, and no brief either: only the ticket, the PR and the non-negotiables. The scrum assistant writes none.
+
+## Specs
+
+The Specs tab draws `docs/map.md` from the default branch. As long as that file isn't there, it draws `data/<project>/map.md` and says that it is a draft. The format is in `team/templates/map.md`:
+
+- `# Parts`, `# Decisions`, `# Proposed` and `# Open questions` are fixed. Every other `#` heading is a list of steps, with numbers or capital letters.
+- A part has a place: `left`, `middle`, `right` or `in <part>`, and `outside` if you don't make it. Parts in the middle are below each other, in the order of the file.
+- `from <part>:` and `to <part>:` are the arrows, with the step between `[ ]`. A link between parts that are not next to each other is listed under the map.
+- In a decision, the text up to the first question mark is the question and the rest is the answer.
+
+A mistake is shown above the map with its line; the rest is still drawn. `node team.mjs map <project> [file]` does the same check.
+
+## Where a ticket stands
+
+| Column | When |
+|---|---|
+| Brief | A brief in `data/<project>/briefs/` without an epic, or an issue with the label `brief` |
+| Ready | Open issue, nobody working on it. "Waits on" names the open tickets it depends on |
+| Building | A session that is not archived matches the ticket, the PR is a draft, a fix was asked for on the newest commit, or the issue has the label `building` |
+| Pre-review | There is an open PR, and no review report for its latest commit |
+| Your review | The review report is about the PR's latest commit |
+| Done | The issue is closed, or a PR without an issue is merged |
+
+Every epic has its own lane across the columns. Lanes with work under way come first. A lane where everything is done starts collapsed, unless all lanes are done. Click a lane's name to collapse or expand it; your browser remembers it. A ticket that several epics list goes to its parent on GitHub, otherwise to the first epic that lists it.
+
+New commits on a PR make its report out of date, so the ticket goes back to Pre-review.
+
+## The buttons
+
+A ticket in **Your review** has a "Your decision" part under the report.
+
+- **Approve and merge** asks you to confirm, then squash-merges the PR with the project's `account`. It only works when the report is about the newest commit, at least one check ran and all checks pass, and there is no conflict. The server checks this again on fresh data, and GitHub refuses if a new commit came in meanwhile. The branch stays. The commit text comes from the PR's commits, without lines that name an AI as co-author. To merge with a failing check on purpose, use GitHub.
+- **Fix selected** saves the findings you ticked, and your note, in `data/<project>/fixes/<PR number>.json`. The ticket goes back to Building. A lead that runs `node team.mjs watch` wakes up and sends it to the agent. Without a lead, copy the message from the ticket and paste it in the agent's session. "Withdraw" takes the request back.
+
+- **My review is done** is for a PR you reviewed yourself on GitHub. It saves a signal in the same place. The lead that watches, or the next one that opens the project, reads your comments on GitHub. It is not a go to merge.
+
+The server only accepts these clicks from its own page.
+
+## What the board reads
+
+- **Issues and PRs:** from GitHub, at most once a minute. A PR belongs to the issue it closes ("Closes #8"). If it closes none, the key at the start of its title counts ("BUILD-19: ..."). "PR merged, issue still open" means the issue was probably forgotten, or work is left.
+- **Dependencies:** the line `**Depends on:** #2, #3` in the issue. `owner/repo#4` works too.
+- **Epics:** issues with the label `epic` or with sub-issues, and issues without a key like `PW-9` whose text has a checklist of issues. The Stories tab follows the epic's `##` headings and `- [ ] #8` lines, then any other sub-issues.
+- **Agents:** Claude desktop's own session files. A session belongs to a ticket when it works on the PR's branch, or when its title or branch has the ticket's key (`PW-9`). One title can name several: `UX-10 to UX-15`, `BUILD-19 and 20`. Claude desktop does not document these files, so an update can break this part. The rest of the board keeps working.
+- **Designs:** the HTML files in the project's `designs` folder. Titles and order come from `canvas.json` if it is there.
+- **Briefs:** `data/<project>/briefs/<name>.md`. A brief leaves the board when its `Epic:` line has a number.
+- **Reviewers:** sessions called "Review of PR #27". They show with the review report, not as the agent that builds the ticket.
+- **Review reports:** `data/<project>/reviews/<PR number>.json`.
+
+## The team
+
+You talk to the lead. The lead writes briefs and starts the other roles, each in its own session.
+
+```powershell
+node team.mjs install
+```
+
+This makes `/team` available in every project. Type it in a new session, with the code of a project, for example `/team K7QF`. It starts only when you type it.
+
+| Role | Does | File |
+|---|---|---|
+| Lead | Thinks along, writes briefs, starts the others | `team/roles/lead.md` |
+| Architect | Turns an approved brief into a small plan and tickets | `team/roles/architect.md` |
+| Designer | Designs the screens of a ticket | `team/roles/designer.md` |
+| Coder | Builds one ticket | `team/roles/coder.md` |
+| Reviewer | Does the pre-review and writes the report | `team/roles/reviewer.md` |
+| Scrum assistant | Says where the work stands | `team/roles/scrum.md` |
+
+- **Models and effort** are in `team/settings.json`, per role. `hard` is the setting for difficult tickets. `mute` lists the roles that don't write down their reasoning, or `all`. A change counts from the next session that starts.
+- **Rules for everyone** are in `team/rules.md`: local by default, no AI as co-author, the repository's own rules first. Put your own in `team/my-rules.md`; they win.
+- **Formats** for briefs, tickets and reports are in `team/templates/`.
+
+The lead uses these commands, and you can too:
+
+```powershell
+node team.mjs open K7QF
+node team.mjs status web-shop
+node team.mjs start reviewer web-shop SHOP-1
+node team.mjs check-report web-shop 27
+node team.mjs start architect web-shop map
+node team.mjs map web-shop
+node team.mjs new
+node team.mjs name K7QF "My project"
+node team.mjs connect my-project C:/path/to/my-project your-github-account
+```
+
+`start` only prints the settings and the brief for a session. It starts nothing.
+
+## Add or remove a project
+
+Click **+** next to the project tabs. The board lists the GitHub repositories it finds next to your projects, next to this folder and in your user folder. Choose one, check the name, the designs folder and the GitHub account, and add it. For a repository somewhere else, choose "Another folder…". The board reads the project from GitHub first, so one that can't be read is not added. No restart is needed.
+
+Removing a project only takes it off the board. Its folder, GitHub, and its briefs and reports in `data/` stay.
+
+The list is in `config.json`. If you change that file by hand, start the board again.
+
+## Review report
+
+```json
+{
+  "pr": 27,
+  "headSha": "the full commit the review is about",
+  "model": "claude-opus-5-5",
+  "createdAt": "2026-12-16T10:00:00Z",
+  "summary": "The conclusion in one or two sentences.",
+  "note": "Optional: what the review did not cover.",
+  "checked": ["What was looked at and found to be fine"],
+  "findings": [
+    {
+      "severity": "important | minor | question",
+      "title": "The finding in one line",
+      "plain": "What happens, in plain language.",
+      "why": "Why it matters.",
+      "file": "src/file.ts",
+      "line": 42,
+      "code": "the lines it is about",
+      "comment": "Text to paste into the PR.",
+      "status": "open | resolved"
+    }
+  ]
+}
+```
+
+## Tests
+
+```powershell
+npm test
+```

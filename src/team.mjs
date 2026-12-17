@@ -1,0 +1,216 @@
+// The team's settings, start instructions, report check and status. Pure functions: no network, no disk.
+import { readBrief } from '../public/brief.js';
+
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const FAMILIES = ['haiku', 'sonnet', 'opus', 'fable'];
+const family = (model) => FAMILIES.findIndex((f) => model.includes(f));
+
+export function settingsProblems(settings) {
+  const problems = [];
+  for (const [role, s] of Object.entries(settings.roles ?? {})) {
+    for (const [name, x] of [[role, s], ...(s.hard ? [[`${role} (hard)`, s.hard]] : [])]) {
+      if (family(x.model ?? '') < 0) problems.push(`${name}: unknown model "${x.model}"`);
+      if (!EFFORTS.includes(x.effort)) problems.push(`${name}: effort must be one of ${EFFORTS.join(', ')}`);
+    }
+  }
+  const names = ['all', ...Object.keys(settings.roles ?? {})];
+  const mute = settings.mute ?? [];
+  if (!Array.isArray(mute) || mute.some((m) => !names.includes(m))) problems.push(`mute must be a list with names from ${names.join(', ')}`);
+  return problems;
+}
+
+/** A new session can't start on a stronger model or with more effort than the session that starts it. */
+const overModel = (x, lead) => family(x.model) > family(lead.model);
+const overEffort = (x, lead) => EFFORTS.indexOf(x.effort) > EFFORTS.indexOf(lead.effort);
+
+/** What the lead needs to start a role. `target` is a board card, or { brief } for the architect.
+ * `parent` is the brief that a ticket comes from, if there is one. */
+export function startInstructions({ role, project, target, settings, boardDir, parent = null, hard = false, earlierReport = false, handoffs = [], mapJob = false, lead = settings.roles.lead, mute = false }) {
+  const wrong = settingsProblems({ roles: { '--lead': { model: lead.model, effort: lead.effort } } });
+  if (wrong.length) throw new Error(`${wrong.join('. ')}. For example: --lead claude-opus-5-5 medium`);
+  const s = settings.roles[role];
+  if (!s || role === 'lead') throw new Error(`Unknown role "${role}". Choose from ${Object.keys(settings.roles).filter((r) => r !== 'lead').join(', ')}.`);
+  if (hard && !s.hard) throw new Error(`"${role}" has no "hard" setting in team/settings.json.`);
+  const { model, effort } = hard ? s.hard : s;
+  const { card, brief } = target;
+  const name = card && (card.key ? `${card.key} · ${card.name}` : card.name);
+  const lines = [`You are the ${role} for ${project.name} (${project.repo ? `\`${project.repo}\`` : 'no repository yet'}). Read these first and follow them:`, `- \`${boardDir}/team/rules.md\``, `- \`${boardDir}/team/roles/${role}.md\``, ''];
+  let title;
+
+  if (role === 'architect' && mapJob) {
+    if (!project.repo) throw new Error('Without a repository the map comes with the plan. Start the architect with the brief.');
+    title = `Specs map: ${project.name}`;
+    lines.push(
+      'Your job now is only the map of the specs: "The map" in your role file. No plan, no tickets.',
+      `Format: \`${boardDir}/team/templates/map.md\``,
+      `A draft, if there is one: \`${boardDir}/data/${project.id}/map.md\`. Check every line of it against the repository's docs.`,
+      'Write it as `docs/map.md` on a branch of its own.',
+      `Check it, in \`${boardDir}\`: \`node team.mjs map ${project.id} <the full path of your docs/map.md>\``,
+      'The user said about commit, push and PR: "<the user\'s go>"',
+    );
+  } else if (role === 'architect') {
+    if (!brief) throw new Error('The architect starts from a brief: give the name of a file in the briefs folder.');
+    if (brief.status !== 'approved') throw new Error(`The brief "${brief.name}" is not approved yet.`);
+    title = `Plan: ${brief.name}`;
+    lines.push(`Brief: \`${brief.path}\``, `Write the plan and the tickets in: \`${boardDir}/data/${project.id}/plans/${brief.slug}/\``, `Ticket format: \`${boardDir}/team/templates/ticket.md\``, `Map of the specs: \`${project.repo ? 'docs/map.md' : `${boardDir}/data/${project.id}/map.md`}\`, format \`${boardDir}/team/templates/map.md\``);
+  } else if (role === 'reviewer') {
+    if (!card?.pr) throw new Error('The reviewer needs a ticket with a pull request.');
+    const n = card.pr.number;
+    const file = `${boardDir}/data/${project.id}/reviews/${n}.json`;
+    title = `Review of PR #${n}`;
+    lines.push(
+      `Pull request: ${card.pr.url}`,
+      card.number ? `Ticket: ${card.url} (${name})` : 'This PR has no ticket. Review it against its own description.',
+      `Head commit now: \`${card.pr.headSha}\``,
+      `Write the report to: \`${file}\``,
+      `Format: \`${boardDir}/team/templates/review.json\``,
+      `Then check it, in \`${boardDir}\`: \`node team.mjs check-report ${project.id} ${n}\``,
+    );
+    if (earlierReport) lines.push('There is an earlier report in that file. This is the second round: read it before you overwrite it.');
+  } else if (role === 'coder' || role === 'designer') {
+    if (!card?.number && !(role === 'designer' && brief)) throw new Error(`The ${role} needs a ticket.`);
+    if (role === 'coder' && card.waitsOn.length) throw new Error(`${name} still waits on ${card.waitsOn.map((d) => d.key ?? d.ref).join(', ')}.`);
+    title = card ? `${role === 'designer' ? 'Design: ' : ''}${name}` : `Design: ${brief.name}`;
+    lines.push(card ? `Ticket: ${card.url}` : `Brief: \`${brief.path}\``);
+    if (project.designs) lines.push(`Designs: the folder \`${project.designs}\` in the repository`);
+    lines.push('The user said about commit, push and PR: "<the user\'s go>"');
+  } else {
+    title = `Status: ${project.name}`;
+    lines.push(`Run in \`${boardDir}\`: \`node team.mjs status ${project.id}\``);
+  }
+
+  const own = handoffName({ role, card, brief, mapJob });
+  if (own) {
+    const wanted = [own, ...(card ? [card, ...card.dependsOn].flatMap((c) => [ticketName(c), `${ticketName(c)}-design`]) : []), ...(parent ? [`plan-${parent.slug}`] : [])];
+    const read = handoffs.filter((h) => wanted.includes(h.slug));
+    if (read.length) lines.push('', 'Handoffs from agents before you. Read them first:', ...read.map((h) => `- \`${h.path}\``));
+    lines.push('', `Before you stop, write your handoff: \`${boardDir}/data/${project.id}/handoffs/${own}.md\`, format \`${boardDir}/team/templates/handoff.md\``);
+  }
+
+  const from = brief ?? parent;
+  // The reviewer looks with fresh eyes, so it only gets what must hold, not how it came about.
+  if (from && role === 'reviewer') {
+    const { must } = readBrief(from.body);
+    if (must) lines.push('', "The user's non-negotiables. They always hold:", must);
+  } else if (from && role !== 'scrum') {
+    if (!brief) lines.push(`The brief it comes from: \`${from.path}\``);
+    for (const f of from.files ?? []) lines.push(`${/\.(md|markdown|txt)$/i.test(f.name) ? 'Notes from before the brief (the brief wins)' : 'Diagram with the brief'}: \`${from.dir}/${f.name}\``);
+    const { must } = readBrief(from.body);
+    if (must) lines.push('', "The user's non-negotiables. They always hold. If one can't be met, stop and ask:", must);
+  }
+
+  const up = { ...(overModel({ model }, lead) ? { model } : {}), ...(overEffort({ effort }, lead) ? { effort } : {}) };
+  const raise = Object.keys(up).length > 0;
+  if (mute || ['all', role].some((m) => settings.mute?.includes(m))) lines.push('', 'You are muted: skip rule 12, "Show your reasoning". Your report and your questions stay.');
+  const clicks = Object.keys(up).length;
+  const prompt = lines.join('\n');
+  const base = {
+    title: title.slice(0, 59),
+    // Claude desktop refuses a Windows folder that is written with forward slashes.
+    cwd: (project.dir ?? `${boardDir}/data/${project.id}`).replace(/^[a-z]:.*/i, (d) => d.replaceAll('/', '\\')),
+    use_worktree: Boolean(project.repo) && role !== 'scrum',
+    background: `Part of the agent team for ${project.name}. One session does one thing and reports back to the lead, who talks to the user. The board at ${boardDir} shows the work.`,
+  };
+  if (!raise) return { ...base, model, effort, raise, prompt };
+  return {
+    ...base,
+    model: up.model ? lead.model : model,
+    effort: up.effort ? lead.effort : effort,
+    raise,
+    prompt: `You will be the ${role} for ${project.name}. Your brief follows in the next message, after the model is set. Do nothing yet: read nothing, change nothing. Answer only: "Waiting. I start after you click Allow in the lead's session."`,
+    tell: `The ${role} is waiting, and has not started. It should run on ${model} with effort ${effort}. Click Allow ${clicks === 1 ? 'once' : 'twice'} here.`,
+    then: { ...up, message: prompt },
+  };
+}
+
+/** What is wrong with a review report. `pr` is the PR as GitHub has it now. */
+export function reportProblems(report, pr) {
+  const p = [];
+  const text = (o, k, where = '') => {
+    if (typeof o?.[k] !== 'string' || !o[k].trim()) p.push(`${where}"${k}" is missing`);
+  };
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return ['The report is not a JSON object'];
+  if (report.pr !== pr.number) p.push(`"pr" must be ${pr.number}`);
+  if (report.headSha !== pr.headSha) p.push(`"headSha" is ${report.headSha}, but the PR is at ${pr.headSha}. Review the newest commits, or the board keeps the ticket in Pre-review`);
+  for (const k of ['model', 'summary']) text(report, k);
+  if (Number.isNaN(Date.parse(report.createdAt))) p.push('"createdAt" must be a date and time');
+  if (!Array.isArray(report.checked)) p.push('"checked" must be a list');
+  if (!Array.isArray(report.findings)) return [...p, '"findings" must be a list, empty if there are none'];
+  report.findings.forEach((f, i) => {
+    const where = `Finding ${i + 1}: `;
+    if (!['important', 'minor', 'question'].includes(f?.severity)) p.push(`${where}"severity" must be important, minor or question`);
+    if (!['open', 'resolved'].includes(f?.status)) p.push(`${where}"status" must be open or resolved`);
+    for (const k of ['title', 'plain', 'why', 'comment']) text(f, k, where);
+    if (f?.line != null && !Number.isInteger(f.line)) p.push(`${where}"line" must be a whole number`);
+    if (f?.file && /^([a-z]:|[\\/])/i.test(f.file)) p.push(`${where}"file" must be a path inside the repository`);
+  });
+  return p;
+}
+
+const ticketName = (c) => String(c.key ?? c.number ?? c.ref ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+/** The file an agent leaves for the next one. The reviewer and the scrum assistant have none. */
+export function handoffName({ role, card, brief, mapJob }) {
+  if (mapJob) return 'map';
+  if (role === 'architect') return `plan-${brief.slug}`;
+  if (role === 'designer') return card ? `${ticketName(card)}-design` : `design-${brief.slug}`;
+  return role === 'coder' ? ticketName(card) : null;
+}
+
+/** What `/team <code>` starts with: where the project is and what the last lead left. */
+export function openText({ project, steps, briefs, plans, lead, mapProblems, status, boardDir }) {
+  const data = `${boardDir}/data/${project.id}`;
+  const out = [`# ${project.name}`, `Code ${project.code ?? '-'}, project ${project.id}, ${project.repo ? `repository ${project.repo} in ${project.dir}` : 'no repository yet'}`, `Data: ${data}`];
+  const now = steps?.find((s) => s.current);
+  if (now) out.push('', '## Stage', `${steps.map((s) => `${s.done ? '[done]' : s.current ? '[now]' : '[later]'} ${s.short}`).join('  ')}`, `Now: ${now.title}. See "A new project" in team/roles/lead.md.`);
+  if (briefs.length) out.push('', '## Briefs', ...briefs.map((b) => `- ${b.name} (${b.status}): ${b.path}`));
+  if (plans.length) out.push('', '## Plans', ...plans.map((p) => `- ${p.slug}: ${data}/plans/${p.slug}/plan.md, ${p.tickets} tickets`));
+  if (mapProblems?.length) out.push('', '## Mistakes in the specs map', ...mapProblems.map((p) => `- Line ${p.line}: ${p.text}`));
+  out.push('', '## Handoff from the last lead', lead?.trim() || `None yet. ${status ? 'Go by what is below' : 'Start at the beginning'}, and keep one in ${data}/handoffs/lead.md.`);
+  if (status) out.push('', status);
+  return out.join('\n');
+}
+
+const label = (c) => (c.key ? `${c.key} · ${c.name}` : c.name);
+const DAY = 86_400_000;
+
+/** Where a project stands, as text. `before` is { [card id]: column } from the last time. */
+export function statusText({ name, cards, columns, before, now = Date.now() }) {
+  const title = Object.fromEntries(columns.map((c) => [c.id, c.title]));
+  const out = [`# ${name}`, columns.map((c) => `${c.title} ${cards.filter((x) => x.column === c.id).length}`).join(' | ')];
+  const add = (head, rows, max = 12) => {
+    if (rows.length) out.push('', `## ${head}`, ...rows.slice(0, max).map((r) => `- ${r}`), ...(rows.length > max ? [`- and ${rows.length - max} more`] : []));
+  };
+  const active = cards.filter((c) => c.column !== 'done');
+  add('Waiting for the user', [
+    ...active.filter((c) => c.column === 'review').map((c) => `${label(c)}: review report is in, ${(c.report.findings ?? []).filter((f) => f.status !== 'resolved').length} open findings. ${c.pr.url}`),
+    ...active.filter((c) => c.column === 'brief').map((c) => `${label(c)}: brief${c.brief ? ` (${c.brief.status})` : ''}`),
+  ]);
+  if (before) {
+    add('Changed since last time', cards.filter((c) => before[c.id] !== c.column).map((c) => `${label(c)}: ${before[c.id] ? `${title[before[c.id]]} -> ` : 'new in '}${title[c.column]}`));
+  }
+  add('The user finished their own review, not picked up yet', active.filter((c) => c.fix?.kind === 'reviewed' && c.fix.status === 'new').map((c) => `${label(c)}: ${c.pr.url}`));
+  add('Fix asked for by the user, not sent yet', active.filter((c) => c.fix?.status === 'new' && c.fix.kind !== 'reviewed').map((c) => `${label(c)}: ${c.pr.url}`));
+  add('Needs a pre-review', active.filter((c) => c.column === 'prereview').map((c) => `${label(c)}: checks ${c.pr.checksState}${c.pr.mergeable === 'CONFLICTING' ? `, conflicts with ${c.pr.baseRefName}` : ''}. ${c.pr.url}`));
+  add('Stuck', active.flatMap((c) => {
+    const why = [];
+    const agent = c.sessions[0];
+    if (c.leftOpen) why.push(`PR #${c.pr.number} is merged but the issue is still open`);
+    if (c.pr?.state === 'OPEN' && c.pr.checksState === 'fail') why.push('checks fail');
+    if (c.pr?.state === 'OPEN' && c.pr.mergeable === 'CONFLICTING') why.push(`conflicts with ${c.pr.baseRefName}`);
+    if (c.column === 'building' && agent && now - agent.lastActivityAt > DAY) why.push(`agent quiet for ${Math.round((now - agent.lastActivityAt) / DAY)} days`);
+    return why.length ? [`${label(c)}: ${why.join('; ')}`] : [];
+  }));
+  const free = active.filter((c) => c.column === 'ready' && !c.waitsOn.length);
+  // Of the open tickets only: finished ones are no longer held up.
+  const holds = (c) => c.unblocks.filter((u) => active.some((x) => x.id === u.id)).length;
+  add('Can start now', free.sort((a, b) => holds(b) - holds(a)).map((c) => `${label(c)}${holds(c) ? ` (unblocks ${holds(c)})` : ''}`), 8);
+  return out.join('\n');
+}
+
+/** Finds a card by ticket key (PW-9), issue number (#9 or 9) or PR number (pr-27). */
+export function findCard(cards, ref) {
+  const pr = /^pr[-#\s]?(\d+)$/i.exec(ref);
+  if (pr) return cards.find((c) => c.pr?.number === Number(pr[1]));
+  const n = /^#?(\d+)$/.exec(ref);
+  return cards.find((c) => (n ? c.number === Number(n[1]) : c.key?.toLowerCase() === ref.toLowerCase()));
+}

@@ -1,0 +1,123 @@
+// Finds repositories on this computer and keeps the list of projects in config.json.
+import { randomInt } from 'node:crypto';
+import { readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+
+/** "https://github.com/Owner/name.git" or "git@github.com:Owner/name.git" -> "Owner/name" */
+export function repoFromConfig(text) {
+  const origin = /\[remote "origin"\]([^[]*)/.exec(text)?.[1] ?? '';
+  const m = /^\s*url\s*=\s*(?:https?:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?\s*$/im.exec(origin);
+  return m?.[1] ?? null;
+}
+
+export function idFor(name, taken) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  let id = base;
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/** A short code for /team, without signs that look alike. It always has a digit, so it is never a word. */
+export function newCode(taken) {
+  const [letters, digits] = ['ABCDEFGHJKMNPQRSTUVWXYZ', '23456789'];
+  const pick = (from) => from[randomInt(from.length)];
+  for (;;) {
+    const code = pick(letters) + pick(digits) + pick(letters + digits) + pick(letters + digits);
+    if (!taken.some((t) => t.toLowerCase() === code.toLowerCase())) return code;
+  }
+}
+const takenBy = (list) => list.flatMap((p) => [p.code, p.id].filter(Boolean));
+export const withCodes = (list) => list.reduce((out, p) => [...out, p.code ? p : { ...p, code: newCode([...takenBy(list), ...takenBy(out)]) }], []);
+
+/** A project by its code or its id. */
+export const findProject = (list, ref) => list.find((p) => p.code?.toLowerCase() === ref?.toLowerCase()) ?? list.find((p) => p.id === ref?.toLowerCase());
+
+/** "orders-api" -> "Orders api". A name that has capitals already is kept. */
+export const nameFor = (repo) => {
+  const n = repo.split('/')[1].replace(/[-_]+/g, ' ');
+  return /[A-Z]/.test(n) ? n : n[0].toUpperCase() + n.slice(1);
+};
+
+/** The account of another project of this owner, or the owner itself, or the active one. */
+export function accountFor(repo, projects, accounts) {
+  const owner = repo.split('/')[0].toLowerCase();
+  const same = projects.find((p) => p.account && p.repo?.split('/')[0].toLowerCase() === owner)?.account;
+  return same ?? accounts.find((a) => a.login.toLowerCase() === owner)?.login ?? accounts.find((a) => a.active)?.login ?? null;
+}
+
+const DESIGN_FOLDERS = ['ux', 'design', 'designs', 'docs/ux', 'docs/design', 'docs/designs'];
+async function designsIn(dir) {
+  for (const d of DESIGN_FOLDERS) if ((await readdir(join(dir, d)).catch(() => [])).some((n) => n.endsWith('.html'))) return d;
+  return null;
+}
+
+/** A folder that is a clone of a GitHub repository, or null. */
+export async function readClone(dir) {
+  const text = await readFile(join(dir, '.git', 'config'), 'utf8').catch(() => null);
+  const repo = text && repoFromConfig(text);
+  return repo ? { dir: resolve(dir).replaceAll('\\', '/'), repo, designs: await designsIn(dir) } : null;
+}
+
+/** Clones next to the projects the board knows, next to the board, and in the user's own folder. */
+export async function findClones(projects, here) {
+  const roots = new Map([homedir(), dirname(here), ...projects.filter((p) => p.dir).map((p) => dirname(p.dir))].map((d) => [resolve(d).toLowerCase(), resolve(d)]));
+  const found = new Map();
+  for (const root of roots.values()) {
+    const folders = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory() && !e.name.startsWith('.'));
+    for (const clone of await Promise.all(folders.map((e) => readClone(join(root, e.name))))) if (clone) found.set(clone.dir.toLowerCase(), clone);
+  }
+  const known = new Set(projects.map((p) => p.repo?.toLowerCase()));
+  return [...found.values()].filter((c) => !known.has(c.repo.toLowerCase())).sort((a, b) => basename(a.dir).localeCompare(basename(b.dir)));
+}
+
+/**
+ * Checks what was filled in and turns it into a project. Throws with a message for the user.
+ * With `connect`, the repository goes to a project that has none yet, which keeps its id and name.
+ */
+export async function newProject(input, projects, accounts) {
+  const text = (k) => (typeof input[k] === 'string' ? input[k].trim() : '');
+  const dir = text('dir').replace(/^"(.*)"$/, '$1');
+  if (!/^([a-z]:[\\/]|\/)/i.test(dir)) throw new Error('Give the full path of the folder, for example C:/Users/you/my-project.');
+  if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`There is no folder ${dir}.`);
+  const clone = await readClone(dir);
+  if (!clone) throw new Error('That folder is not a clone of a GitHub repository. The board needs the folder that holds .git, with GitHub as "origin".');
+  const same = projects.find((p) => p.repo?.toLowerCase() === clone.repo.toLowerCase());
+  if (same) throw new Error(`${clone.repo} is already on the board as ${same.name}.`);
+  const to = text('connect') && projects.find((p) => p.id === text('connect'));
+  if (text('connect') && !to) throw new Error('That project is not on the board.');
+  if (to?.repo) throw new Error(`${to.name} already has a repository: ${to.repo}.`);
+  const name = to?.name ?? (text('name').slice(0, 40) || nameFor(clone.repo));
+  const designs = 'designs' in input ? text('designs').replaceAll('\\', '/').replace(/^\.?\/+|\/+$/g, '') : clone.designs;
+  if (designs) {
+    const folder = resolve(dir, designs);
+    if (!folder.startsWith(resolve(dir) + sep) || !(await stat(folder).catch(() => null))?.isDirectory()) throw new Error(`There is no folder "${designs}" in this project. Leave it empty if it has no designs.`);
+  }
+  const account = text('account') || accountFor(clone.repo, projects, accounts);
+  if (account && !accounts.some((a) => a.login === account)) throw new Error(`The GitHub CLI is not signed in as ${account}.`);
+  return { id: to?.id ?? idFor(name, projects.map((p) => p.id)), name, ...(to?.code ? { code: to.code } : {}), repo: clone.repo, dir: clone.dir, ...(designs ? { designs } : {}), ...(account ? { account } : {}) };
+}
+
+/** Adds a project to the list, or replaces the one with the same id. */
+export const put = (project) => (list) => (list.some((p) => p.id === project.id) ? list.map((p) => (p.id === project.id ? project : p)) : [...list, project]);
+
+/** Your settings and projects. The first time there is no config.json yet, so it is made. */
+export async function readConfig(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw new Error(`config.json can't be read: ${e.message}`);
+    const config = { port: 4317, refreshSeconds: 60, projects: [] };
+    await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx' });
+    return config;
+  }
+}
+
+/** Changes the list in config.json and keeps everything else in that file. */
+export async function saveProjects(file, change) {
+  const config = await readConfig(file);
+  config.projects = withCodes(change(config.projects));
+  await writeFile(`${file}.tmp`, `${JSON.stringify(config, null, 2)}\n`);
+  await rename(`${file}.tmp`, file);
+  return config.projects;
+}

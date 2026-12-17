@@ -1,0 +1,298 @@
+// Turns GitHub issues, pull requests, sessions and review reports into board cards.
+// Pure functions only: no network, no disk. The tests cover this file.
+
+export const COLUMNS = [
+  { id: 'brief', title: 'Brief', hint: 'Agree what it is, and what it is not' },
+  { id: 'ready', title: 'Ready', hint: 'Written up, not started' },
+  { id: 'building', title: 'Building', hint: 'An agent is on it' },
+  { id: 'prereview', title: 'Pre-review', hint: 'PR open, reviewer still to report' },
+  { id: 'review', title: 'Your review', hint: 'Report is in, waiting for you' },
+  { id: 'done', title: 'Done', hint: 'Merged or closed' },
+];
+
+/** "PW-9 · Visual editing" -> { key: "PW-9", name: "Visual editing" } */
+export function splitTitle(title) {
+  title = title.replaceAll('`', '');
+  const m = /^([A-Z][A-Z0-9]*-\d+)\s*[·:–-]\s*(.+)$/.exec(title.trim());
+  return m ? { key: m[1], name: m[2] } : { key: null, name: title.trim() };
+}
+
+/** Reads the "Depends on:" line. Returns [{ repo, number }], repo null for this repository. */
+export function parseDependencies(body = '') {
+  const line = body.split(/\r?\n/).find((l) => /^\W*depends on\b/i.test(l));
+  if (!line) return [];
+  return [...line.matchAll(/([\w.-]+\/[\w.-]+)?#(\d+)/g)].map((m) => ({ repo: m[1] ?? null, number: Number(m[2]) }));
+}
+
+/** Reads an epic's "## heading" sections with "- [ ] #n" lines. */
+export function parseEpic(body = '') {
+  const groups = [];
+  let current = null;
+  for (const line of body.split(/\r?\n/)) {
+    const h = /^##\s+(.+)$/.exec(line);
+    if (h) {
+      current = { title: h[1].trim(), refs: [] };
+      groups.push(current);
+      continue;
+    }
+    const item = /^\s*[-*]\s+\[[ xX]\]\s+([\w.-]+\/[\w.-]+)?#(\d+)/.exec(line);
+    if (item && current) current.refs.push({ repo: item[1] ?? null, number: Number(item[2]) });
+  }
+  return groups.filter((g) => g.refs.length);
+}
+
+/** Reads a brief: "# Name", "Status: draft", "Epic: #12", then the text. */
+export function parseBrief(text, slug) {
+  const status = /^Status:[ \t]*(\w+)/im.exec(text)?.[1].toLowerCase();
+  return {
+    name: /^#\s+(.+)$/m.exec(text)?.[1].trim() ?? slug,
+    status: status === 'approved' ? 'approved' : 'draft',
+    epic: Number(/^Epic:[ \t]*#?(\d+)/im.exec(text)?.[1]) || null,
+    body: text.replace(/^#\s+.+$/m, '').replace(/^(Status|Epic):.*$/gim, '').trim(),
+  };
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Ticket keys in a session title. One session can take several tickets:
+ * "UX-10 to UX-15", "BUILD-19 and 20", "ARCH-1, 2, 4".
+ */
+export function keysInTitle(title = '') {
+  const keys = new Set();
+  for (const m of title.matchAll(/\b([A-Z][A-Z0-9]*)-(\d+)((?:\s*(?:,|to|and|&)\s*(?:\1-)?\d+\b)*)/gi)) {
+    const prefix = m[1].toUpperCase();
+    let last = Number(m[2]);
+    keys.add(`${prefix}-${last}`);
+    for (const next of m[3].matchAll(/(,|to|and|&)\s*(?:[A-Z][A-Z0-9]*-)?(\d+)/gi)) {
+      const n = Number(next[2]);
+      // A range of more than 50 is more likely a misread title than one agent's work.
+      if (next[1].toLowerCase() === 'to' && n > last && n - last <= 50) for (let i = last + 1; i < n; i++) keys.add(`${prefix}-${i}`);
+      keys.add(`${prefix}-${n}`);
+      last = n;
+    }
+  }
+  return keys;
+}
+
+/** Sessions that belong to a ticket: same branch as its PR, or its key in the title or branch. */
+export function matchSessions(sessions, { key, number, branches }) {
+  const keyRe = key ? new RegExp(`(^|[^a-z0-9])${escapeRe(key)}(?![0-9])`, 'i') : null;
+  const issueRe = new RegExp(`(^|/)issue-${number}(?![0-9])`, 'i');
+  return sessions
+    .filter((s) => {
+      if (s.branch && branches.includes(s.branch)) return true;
+      if (keyRe && (keysInTitle(s.title).has(key.toUpperCase()) || keyRe.test(s.branch ?? ''))) return true;
+      return number != null && issueRe.test(s.branch ?? '');
+    })
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+}
+
+/** Only the latest run of each check: GitHub also returns runs that a newer one replaced. */
+export function latestChecks(checks) {
+  const latest = new Map();
+  for (const c of checks) {
+    const id = `${c.source}/${c.name}`;
+    const old = latest.get(id);
+    // A run without a start time is still queued, so it is the newest.
+    if (!old || (c.startedAt ? Date.parse(c.startedAt) : Infinity) >= (old.startedAt ? Date.parse(old.startedAt) : Infinity)) latest.set(id, c);
+  }
+  return [...latest.values()];
+}
+
+/** One word for a PR's checks: pass, fail, running or none. */
+export function checksState(checks = []) {
+  if (!checks.length) return 'none';
+  const bad = ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+  if (checks.some((c) => bad.includes(c.result))) return 'fail';
+  if (checks.some((c) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.result))) return 'running';
+  return 'pass';
+}
+
+/** A report only counts for the commit it was written about. */
+export const reportIsCurrent = (report, pr) => Boolean(report && pr && report.headSha === pr.headSha);
+
+export function columnFor({ issue, pr, sessions, report, fix }) {
+  const labels = issue?.labels ?? [];
+  if (issue ? issue.state === 'CLOSED' : pr.state !== 'OPEN') return 'done';
+  // A fix was asked for this commit, so the ticket is the agent's again until it pushes a new one.
+  if (pr?.state === 'OPEN' && fix?.headSha === pr.headSha && fix.kind !== 'reviewed') return 'building';
+  if (pr?.state === 'OPEN' && !pr.isDraft) return reportIsCurrent(report, pr) ? 'review' : 'prereview';
+  if (pr?.state === 'OPEN') return 'building';
+  if (labels.includes('brief')) return 'brief';
+  // A merged PR on an issue that is still open means work is left, so it is not done.
+  if (labels.includes('building') || sessions.some((s) => !s.isArchived)) return 'building';
+  return 'ready';
+}
+
+/** An epic has the label, or sub-issues, or is an unnumbered issue with a checklist of issues. */
+export function isEpic(issue) {
+  if (issue.labels.includes('epic') || issue.subIssues?.length) return true;
+  return !splitTitle(issue.title).key && parseEpic(issue.body).flatMap((g) => g.refs).length > 1;
+}
+
+/** The epic's checklists, then sub-issues that no checklist names. */
+function epicGroups(issue, repo) {
+  const id = (x) => `${x.repo ?? repo}#${x.number}`.toLowerCase();
+  const groups = parseEpic(issue.body);
+  const listed = new Set(groups.flatMap((g) => g.refs).map(id));
+  const rest = (issue.subIssues ?? []).filter((s) => !listed.has(id(s)));
+  return rest.length ? [...groups, { title: groups.length ? 'Other sub-issues' : 'Stories', refs: rest }] : groups;
+}
+
+/** Reviewer sessions are called "Review of PR #27". They judge a ticket, they don't build it. */
+const reviewedPr = (s) => Number(/^Review of PR #(\d+)\b/i.exec(s.title)?.[1]) || null;
+
+export function buildBoard({ repo, issues, prs, sessions: all, reports, briefs = [], fixes = {}, external = {} }) {
+  const sessions = all.filter((s) => !reviewedPr(s));
+  const fixFor = (pr) => (pr && fixes[pr.number]?.headSha === pr.headSha ? fixes[pr.number] : null);
+  const reviewersOf = (pr) => all.filter((s) => pr && reviewedPr(s) === pr.number).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  const byNumber = new Map(issues.map((i) => [i.number, i]));
+  const stateOf = (d) => {
+    const here = !d.repo || d.repo.toLowerCase() === repo.toLowerCase();
+    return here ? byNumber.get(d.number)?.state : external[`${d.repo}#${d.number}`.toLowerCase()]?.state;
+  };
+  const describe = (d) => {
+    const here = !d.repo || d.repo.toLowerCase() === repo.toLowerCase();
+    const found = here ? byNumber.get(d.number) : external[`${d.repo}#${d.number}`.toLowerCase()];
+    return {
+      ref: here ? `#${d.number}` : `${d.repo}#${d.number}`,
+      number: here ? d.number : null,
+      key: found ? splitTitle(found.title).key : null,
+      name: found ? splitTitle(found.title).name : null,
+      url: `https://github.com/${d.repo ?? repo}/issues/${d.number}`,
+      state: stateOf(d) ?? 'UNKNOWN',
+    };
+  };
+
+  // A PR belongs to the issues it closes. One that closes none goes by the keys its title starts with.
+  const numberOf = new Map(issues.filter((i) => !isEpic(i)).map((i) => [splitTitle(i.title).key, i.number]));
+  const ticketsOf = new Map(
+    prs.map((p) => {
+      const closes = p.closes.filter((n) => byNumber.has(n));
+      const start = /^[A-Z][A-Z0-9]*-\d+[^·:]*(?=[·:])/.exec(p.title)?.[0] ?? '';
+      return [p, closes.length ? closes : [...keysInTitle(start)].map((k) => numberOf.get(k)).filter(Boolean)];
+    }),
+  );
+  const prsFor = (n) =>
+    prs
+      .filter((p) => ticketsOf.get(p).includes(n))
+      .sort((a, b) => (b.state === 'OPEN') - (a.state === 'OPEN') || b.number - a.number);
+
+  const cards = issues
+    .filter((i) => !isEpic(i))
+    .map((issue) => {
+      const { key, name } = splitTitle(issue.title);
+      const mine = prsFor(issue.number);
+      const pr = mine[0] ?? null;
+      const own = matchSessions(sessions, { key, number: issue.number, branches: mine.map((p) => p.branch) });
+      const report = pr ? reports[pr.number] ?? null : null;
+      const dependsOn = parseDependencies(issue.body).map(describe);
+      const column = columnFor({ issue, pr, sessions: own, report, fix: fixFor(pr) });
+      return {
+        id: String(issue.number),
+        number: issue.number,
+        key,
+        name,
+        url: issue.url,
+        body: issue.body,
+        labels: issue.labels,
+        column,
+        leftOpen: issue.state === 'OPEN' && pr?.state === 'MERGED',
+        dropped: issue.stateReason === 'NOT_PLANNED',
+        dependsOn,
+        waitsOn: column === 'done' ? [] : dependsOn.filter((d) => d.state !== 'CLOSED'),
+        movedAt: issue.closedAt ?? pr?.updatedAt ?? issue.updatedAt,
+        pr: pr && { ...pr, checksState: checksState(pr.checks) },
+        otherPrs: mine.slice(1).map((p) => ({ number: p.number, url: p.url, state: p.state, title: p.title })),
+        sessions: own,
+        reviewers: reviewersOf(pr),
+        fix: fixFor(pr),
+        report,
+        reportCurrent: reportIsCurrent(report, pr),
+      };
+    });
+
+  // Pull requests that close no issue still took work, so they get a card too.
+  for (const pr of prs.filter((p) => !ticketsOf.get(p).length)) {
+    if (pr.state === 'CLOSED') continue;
+    const { key, name } = splitTitle(pr.title);
+    const own = matchSessions(sessions, { key: null, number: null, branches: [pr.branch] });
+    const report = reports[pr.number] ?? null;
+    cards.push({
+      id: `pr-${pr.number}`,
+      number: null,
+      key,
+      name,
+      url: pr.url,
+      body: pr.body,
+      labels: [],
+      column: columnFor({ issue: null, pr, sessions: own, report, fix: fixFor(pr) }),
+      dropped: false,
+      dependsOn: [],
+      waitsOn: [],
+      movedAt: pr.mergedAt ?? pr.updatedAt,
+      pr: { ...pr, checksState: checksState(pr.checks) },
+      otherPrs: [],
+      sessions: own,
+      reviewers: reviewersOf(pr),
+      fix: fixFor(pr),
+      report,
+      reportCurrent: reportIsCurrent(report, pr),
+    });
+  }
+
+  // A brief stays on the board until its tickets exist ("Epic: #12").
+  for (const b of briefs.filter((x) => !x.epic)) {
+    cards.push({
+      id: `brief-${b.slug}`, number: null, key: null, name: b.name, url: null, body: b.body, labels: [], column: 'brief', dropped: false,
+      dependsOn: [], waitsOn: [], movedAt: b.updatedAt, pr: null, otherPrs: [], sessions: [], reviewers: [], report: null, reportCurrent: false,
+      brief: { status: b.status, path: b.path },
+    });
+  }
+
+  // What each ticket holds up: the reverse of "depends on".
+  for (const card of cards) {
+    card.unblocks = cards
+      .filter((c) => card.number != null && c.dependsOn.some((d) => d.number === card.number))
+      .map((c) => ({ id: c.id, key: c.key, name: c.name, number: c.number }));
+  }
+  cards.sort((a, b) =>
+    a.column === 'done' && b.column === 'done'
+      ? Date.parse(b.movedAt) - Date.parse(a.movedAt)
+      : (a.waitsOn.length > 0) - (b.waitsOn.length > 0) || (a.number ?? 1e9) - (b.number ?? 1e9),
+  );
+
+  const epics = issues.filter(isEpic).sort((a, b) => (a.state === 'CLOSED') - (b.state === 'CLOSED') || a.number - b.number).map((e) => ({
+    number: e.number,
+    ...splitTitle(e.title),
+    url: e.url,
+    state: e.state,
+    body: e.body,
+    groups: epicGroups(e, repo).map((g) => ({ title: g.title, items: g.refs.map(describe) })),
+  }));
+
+  // A ticket can be listed by several epics but sits in one group: its parent on GitHub first,
+  // otherwise the first epic that lists it. Open epics come before closed ones.
+  const parentOf = new Map(
+    issues.filter(isEpic).flatMap((e) => (e.subIssues ?? []).filter((s) => s.repo.toLowerCase() === repo.toLowerCase()).map((s) => [s.number, e.number])),
+  );
+  for (const card of cards) {
+    const listed = epics.find((e) => e.groups.some((g) => g.items.some((i) => i.number != null && i.number === card.number)));
+    card.epic = parentOf.get(card.number) ?? listed?.number ?? null;
+  }
+
+  return { columns: COLUMNS, cards, epics };
+}
+
+/** Every dependency or epic item that points at another repository. */
+export function externalRefs(issues, repo) {
+  const refs = new Map();
+  for (const i of issues) {
+    const all = [...parseDependencies(i.body), ...parseEpic(i.body).flatMap((g) => g.refs), ...(i.subIssues ?? [])];
+    for (const r of all) {
+      if (r.repo && r.repo.toLowerCase() !== repo.toLowerCase()) refs.set(`${r.repo}#${r.number}`.toLowerCase(), r);
+    }
+  }
+  return [...refs.values()];
+}

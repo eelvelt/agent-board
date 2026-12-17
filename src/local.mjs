@@ -1,0 +1,115 @@
+// Reads what only exists on this computer: Claude desktop sessions, review reports and designs.
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { parseBrief } from './board.mjs';
+import { listFiles } from './files.mjs';
+
+// Claude desktop's own session files. This is not a documented format: if an update moves or
+// changes it, sessions disappear from the board and the rest keeps working.
+// Where they are differs per installation, so every known place is tried.
+const LOCAL = process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local');
+const ROAMING = process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming');
+const subfolders = async (dir, start = '') => (await readdir(dir).catch(() => [])).filter((n) => n.startsWith(start)).map((n) => join(dir, n));
+async function sessionRoots() {
+  if (process.env.AGENT_BOARD_SESSIONS) return [process.env.AGENT_BOARD_SESSIONS];
+  const apps = [
+    join(ROAMING, 'Claude'),
+    ...(await subfolders(join(LOCAL, 'Packages'), 'Claude_')).map((d) => join(d, 'LocalCache', 'Roaming', 'Claude')),
+    ...(await subfolders(join(LOCAL, 'Claude-Data'))),
+    join(homedir(), 'Library', 'Application Support', 'Claude'),
+    join(homedir(), '.config', 'Claude'),
+  ];
+  return apps.map((d) => join(d, 'claude-code-sessions'));
+}
+
+const norm = (p) => resolve(p).toLowerCase();
+const inside = (child, parent) => norm(child) === norm(parent) || norm(child).startsWith(norm(parent) + sep);
+
+// Session files are large and mostly unchanged, so each is parsed again only when it changes.
+const cache = new Map();
+
+async function readSession(file) {
+  const { mtimeMs } = await stat(file);
+  const hit = cache.get(file);
+  if (hit?.mtimeMs === mtimeMs) return hit.session;
+  const j = JSON.parse(await readFile(file, 'utf8'));
+  // Only these fields are kept: the file also holds settings that have no place on a board.
+  const session = {
+    id: j.sessionId,
+    title: j.title ?? 'Untitled session',
+    branch: j.branch ?? null,
+    cwd: j.cwd ?? '',
+    originCwd: j.originCwd ?? j.cwd ?? '',
+    model: j.model ?? null,
+    effort: j.effort ?? null,
+    isArchived: Boolean(j.isArchived),
+    createdAt: j.createdAt ?? 0,
+    lastActivityAt: j.lastActivityAt ?? 0,
+    link: `claude://claude.ai/epitaxy/${j.sessionId}`,
+  };
+  cache.set(file, { mtimeMs, session });
+  return session;
+}
+
+export async function readSessions(projectDir) {
+  const roots = await sessionRoots();
+  const lists = await Promise.all(roots.map(async (root) => (await readdir(root, { recursive: true }).catch(() => [])).map((n) => join(root, n))));
+  const files = lists.flat().filter((n) => /[\\/]local_[\w-]+\.json$/.test(n));
+  const all = await Promise.all(files.map((n) => readSession(n).catch(() => null)));
+  const seen = new Map();
+  for (const s of all) {
+    if (!s?.id || !(inside(s.originCwd, projectDir) || inside(s.cwd, projectDir))) continue;
+    const old = seen.get(s.id);
+    if (!old || s.lastActivityAt > old.lastActivityAt) seen.set(s.id, s);
+  }
+  const sessions = [...seen.values()].map(({ cwd, originCwd, ...s }) => s);
+  return { sessions, found: files.length > 0 };
+}
+
+/** data/<project>/reviews/<pr>.json -> { [pr]: report } */
+export async function readReports(dir) {
+  const reports = {};
+  const problems = [];
+  for (const name of await readdir(dir).catch(() => [])) {
+    const m = /^(\d+)\.json$/.exec(name);
+    if (!m) continue;
+    try {
+      reports[m[1]] = JSON.parse(await readFile(join(dir, name), 'utf8'));
+    } catch (e) {
+      problems.push(`Review report ${name} is not valid JSON: ${e.message}`);
+    }
+  }
+  return { reports, problems };
+}
+
+/** Screens in the design folder, with titles and sizes from canvas.json when there is one. */
+export async function readDesigns(dir) {
+  const names = (await readdir(dir).catch(() => [])).filter((n) => n.endsWith('.html'));
+  let boards = {};
+  try {
+    boards = JSON.parse(await readFile(join(dir, 'canvas.json'), 'utf8')).boards ?? {};
+  } catch {
+    /* no canvas: file names and a default size */
+  }
+  return names
+    .map((file) => {
+      const b = boards[file] ?? {};
+      return { file, title: b.title ?? file.replace(/(\.dc)?\.html$/, ''), w: b.w ?? 1440, h: b.h ?? 900, x: b.x ?? 0, y: b.y ?? 0 };
+    })
+    .sort((a, b) => a.y - b.y || a.x - b.x || a.file.localeCompare(b.file));
+}
+
+/** data/<project>/briefs/<slug>.md -> [{ slug, name, status, epic, body, path, dir, files, updatedAt }] */
+export async function readBriefs(dir) {
+  const names = (await readdir(dir).catch(() => [])).filter((n) => n.endsWith('.md'));
+  return Promise.all(
+    names.map(async (file) => {
+      const path = join(dir, file);
+      const dirOfFiles = path.slice(0, -3);
+      const [text, { mtime }, files] = await Promise.all([readFile(path, 'utf8'), stat(path), listFiles(dirOfFiles)]);
+      const slug = file.slice(0, -3).toLowerCase();
+      return { slug, ...parseBrief(text, slug), path: path.replaceAll('\\', '/'), dir: dirOfFiles.replaceAll('\\', '/'), files, updatedAt: mtime.toISOString() };
+    }),
+  );
+}

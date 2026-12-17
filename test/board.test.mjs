@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildBoard, checksState, externalRefs, isEpic, keysInTitle, latestChecks, matchSessions, parseDependencies, parseEpic, splitTitle } from '../src/board.mjs';
+import { markdown } from '../public/markdown.js';
+import { issue, pull, session } from './demo.mjs';
+
+const board = (over) => buildBoard({ repo: 'example/demo', issues: [], prs: [], sessions: [], reports: {}, ...over });
+const column = (over) => board(over).cards[0].column;
+const CLOSED = { state: 'CLOSED', closedAt: '2026-01-01T00:00:00Z' };
+
+test('a ticket moves through the columns', () => {
+  const one = issue(1, 'A-1 · Thing');
+  const pr = pull(9, 'A-1 · Thing', { closes: [1] });
+  const report = { headSha: pr.headSha, findings: [] };
+  assert.equal(column({ issues: [{ ...one, labels: ['brief'] }] }), 'brief');
+  assert.equal(column({ issues: [one] }), 'ready');
+  assert.equal(column({ issues: [one], sessions: [session('x', 'A-1: Thing')] }), 'building');
+  assert.equal(column({ issues: [one], prs: [{ ...pr, isDraft: true }] }), 'building');
+  assert.equal(column({ issues: [one], prs: [pr] }), 'prereview');
+  assert.equal(column({ issues: [one], prs: [pr], reports: { 9: report } }), 'review');
+  assert.equal(column({ issues: [{ ...one, ...CLOSED }], prs: [{ ...pr, state: 'MERGED' }] }), 'done');
+});
+
+test('new commits after the report send a ticket back to pre-review', () => {
+  const data = { issues: [issue(1, 'A-1 · Thing')], prs: [pull(9, 'x', { closes: [1], headSha: 'new' })], reports: { 9: { headSha: 'old' } } };
+  assert.equal(column(data), 'prereview');
+  assert.equal(board(data).cards[0].reportCurrent, false);
+});
+
+test('an archived session does not count as someone building', () => {
+  assert.equal(column({ issues: [issue(1, 'A-1 · Thing')], sessions: [session('x', 'A-1: Thing', { isArchived: true })] }), 'ready');
+});
+
+test('a ticket waits only on dependencies that are still open', () => {
+  const b = board({
+    issues: [issue(1, 'A-1 · One', CLOSED), issue(2, 'A-2 · Two'), issue(3, 'A-3 · Three', { body: '**Depends on:** #1, #2, other/repo#7, other/repo#8' })],
+    external: { 'other/repo#7': { title: 'Seven', state: 'CLOSED' } },
+  });
+  assert.deepEqual(b.cards.find((c) => c.number === 3).waitsOn.map((d) => d.ref), ['#2', 'other/repo#8']);
+  assert.deepEqual(b.cards.find((c) => c.number === 2).unblocks.map((u) => u.key), ['A-3']);
+});
+
+test('a PR without an issue gets its own card, unless it was closed unmerged', () => {
+  const b = board({ prs: [pull(5, 'Fix a thing'), pull(6, 'Given up', { state: 'CLOSED' })] });
+  assert.deepEqual(b.cards.map((c) => [c.id, c.column]), [['pr-5', 'prereview']]);
+});
+
+test('the open PR wins from an older merged one', () => {
+  const b = board({ issues: [issue(1, 'A-1 · One')], prs: [pull(8, 'old', { closes: [1], state: 'MERGED' }), pull(7, 'open', { closes: [1] })] });
+  assert.equal(b.cards[0].pr.number, 7);
+  assert.equal(b.cards[0].otherPrs[0].number, 8);
+});
+
+test('PW-1 does not match sessions of PW-11', () => {
+  const all = [session('a', 'PW-11: Proposals', { branch: 'feature/pw-11-proposals' }), session('b', 'PW-1: Skeleton')];
+  assert.deepEqual(matchSessions(all, { key: 'PW-1', number: 1, branches: [] }).map((s) => s.id), ['local_b']);
+});
+
+test('titles, dependencies and epics are read from the text', () => {
+  assert.deepEqual(splitTitle('PW-9 · Visual editing: overview'), { key: 'PW-9', name: 'Visual editing: overview' });
+  assert.deepEqual(splitTitle('Code view: a nonce'), { key: null, name: 'Code view: a nonce' });
+  assert.deepEqual(splitTitle('PW-8 · The `paint` tool'), { key: 'PW-8', name: 'The paint tool' });
+  assert.deepEqual(parseDependencies('**Depends on:** —'), []);
+  assert.deepEqual(parseDependencies('**Depends on:** #1, A/B#181'), [{ repo: null, number: 1 }, { repo: 'A/B', number: 181 }]);
+  const epic = '## Slice 1\n- [ ] #1 x\n- [x] A/B#2 y\n## Done when\n- [ ] It works';
+  assert.deepEqual(parseEpic(epic), [{ title: 'Slice 1', refs: [{ repo: null, number: 1 }, { repo: 'A/B', number: 2 }] }]);
+  assert.deepEqual(externalRefs([{ body: epic }], 'x/y').map((r) => r.number), [2]);
+});
+
+test('a PR that closes nothing belongs to the key at the start of its title', () => {
+  const b = board({ issues: [issue(1, 'A-1 · One'), issue(2, 'A-2 · Two')], prs: [pull(5, 'A-1 and 2: both', { state: 'MERGED' }), pull(6, 'Follow-up for A-1', { state: 'MERGED' })] });
+  assert.deepEqual(b.cards.map((c) => [c.id, c.pr?.number, Boolean(c.leftOpen)]), [['1', 5, true], ['2', 5, true], ['pr-6', 6, false]]);
+});
+
+test('one session can take several tickets', () => {
+  const keys = (t) => [...keysInTitle(t)].join(' ');
+  assert.equal(keys('UX-10 to UX-12 · Admin designs'), 'UX-10 UX-11 UX-12');
+  assert.equal(keys('Runner M5 End to end: BUILD-19 and 20'), 'BUILD-19 BUILD-20');
+  assert.equal(keys('Runner architect: ARCH-1, 2, 5'), 'ARCH-1 ARCH-2 ARCH-5');
+  assert.equal(keys('PW-13: Preview'), 'PW-13');
+  const b = board({ issues: [issue(1, 'UX-11 · Runners')], sessions: [session('x', 'UX-10 to UX-15 · Designs')] });
+  assert.equal(b.cards[0].column, 'building');
+});
+
+test('epics are found by label, sub-issues or checklist, and sub-issues are not lost', () => {
+  const list = '## Stories\n- [ ] #1\n- [ ] example/demo#2';
+  assert.equal(isEpic(issue(8, 'ENG · Engine', { body: list })), true);
+  assert.equal(isEpic(issue(8, 'ENG-1 · A ticket', { body: list })), false);
+  const b = board({ issues: [issue(1, 'A-1 · One'), issue(2, 'A-2 · Two'), issue(3, 'A-3 · Three'), issue(8, 'Engine', { body: list, subIssues: [{ repo: 'example/demo', number: 2 }, { repo: 'example/demo', number: 3 }] })] });
+  assert.deepEqual(b.epics[0].groups.map((g) => [g.title, g.items.map((i) => i.number)]), [['Stories', [1, 2]], ['Other sub-issues', [3]]]);
+  assert.equal(b.cards.length, 3);
+});
+
+test('a ticket sits in one epic: its parent first, then the first that lists it', () => {
+  const list = (n) => ({ labels: ['epic'], body: `## Stories\n- [ ] #${n}\n- [ ] #2` });
+  const b = board({ issues: [issue(1, 'A-1 · One'), issue(2, 'A-2 · Two'), issue(3, 'A-3 · Three'), issue(8, 'First', list(1)), issue(9, 'Second', { ...list(1), subIssues: [{ repo: 'Example/demo', number: 1 }] })] });
+  assert.deepEqual(b.cards.map((c) => [c.number, c.epic]), [[1, 9], [2, 8], [3, null]]);
+});
+
+test('checks: one failure fails, unfinished is running', () => {
+  assert.equal(checksState([]), 'none');
+  assert.equal(checksState([{ result: 'SUCCESS' }, { result: 'SKIPPED' }]), 'pass');
+  assert.equal(checksState([{ result: 'SUCCESS' }, { result: 'IN_PROGRESS' }]), 'running');
+  assert.equal(checksState([{ result: 'IN_PROGRESS' }, { result: 'FAILURE' }]), 'fail');
+});
+
+test('a cancelled run that was replaced does not count', () => {
+  const run = (result, startedAt) => ({ name: 'build', source: 'ci/pull_request', result, startedAt });
+  const old = run('CANCELLED', '2026-11-24T20:11:25Z');
+  assert.equal(checksState(latestChecks([run('SUCCESS', '2026-11-24T20:11:28Z'), old])), 'pass');
+  assert.equal(checksState(latestChecks([old, run('QUEUED', null)])), 'running');
+  assert.equal(checksState(latestChecks([old])), 'fail');
+});
+
+test('text from GitHub cannot add HTML or script links', () => {
+  const html = markdown('<img src=x onerror=alert(1)> [a](javascript:alert(1)) `<b>` **bold** #4 [x](https://e.com/"onx)', 'a/b');
+  assert.doesNotMatch(html, /<img|<b>|href="javascript|"onx/);
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.match(html, /href="https:\/\/github.com\/a\/b\/issues\/4"/);
+});

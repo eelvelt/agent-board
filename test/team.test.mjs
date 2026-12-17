@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { buildBoard, parseBrief } from '../src/board.mjs';
+import { findCard, reportProblems, settingsProblems, startInstructions, statusText } from '../src/team.mjs';
+import { issue, pull, session } from './demo.mjs';
+
+const read = (p) => readFile(new URL(`../${p}`, import.meta.url), 'utf8');
+const settings = JSON.parse(await read('team/settings.json'));
+const project = { id: 'demo', name: 'Demo', repo: 'example/demo', dir: 'C:/demo', designs: 'ux' };
+const board = (over) => buildBoard({ repo: 'example/demo', issues: [], prs: [], sessions: [], reports: {}, ...over });
+const start = (over) => startInstructions({ project, settings, boardDir: 'C:/board', target: {}, ...over });
+const brief = (status) => ({ slug: 'x', name: 'X', status, path: 'C:/board/data/demo/briefs/x.md' });
+
+test('every role in the settings has a role file', () => {
+  assert.deepEqual(settingsProblems(settings), []);
+  for (const role of Object.keys(settings.roles)) assert.ok(existsSync(new URL(`../team/roles/${role}.md`, import.meta.url)), role);
+  assert.equal(settingsProblems({ roles: { coder: { model: 'gpt', effort: 'huge' } } }).length, 2);
+});
+
+test('the architect only starts from an approved brief', () => {
+  assert.throws(() => start({ role: 'architect', target: { brief: brief('draft') } }), /not approved/);
+  assert.match(start({ role: 'architect', target: { brief: brief('approved') } }).then.message, /briefs\/x\.md/);
+});
+
+test('non-negotiables and diagrams go to every role that works from the brief', () => {
+  const from = { ...brief('approved'), epic: 9, dir: 'C:/board/data/demo/briefs/x', files: [{ name: 'flow.bpmn' }], body: '## Non-negotiables\n- No accounts\n\n## Why\nBecause' };
+  const { cards } = board({ issues: [issue(1, 'A-1 · One')] });
+  const texts = [start({ role: 'architect', target: { brief: from } }).then.message, start({ role: 'coder', target: { card: cards[0] }, parent: from }).prompt];
+  for (const text of texts) assert.match(text, /briefs\/x\/flow\.bpmn[\s\S]+always hold[\s\S]+- No accounts$/);
+  assert.doesNotMatch(start({ role: 'coder', target: { card: cards[0] } }).prompt, /non-negotiable/);
+});
+
+test('a role above the lead is raised after it starts, others start directly', () => {
+  const { cards } = board({ issues: [issue(1, 'A-1 · One'), issue(2, 'A-2 · Two', { body: 'Depends on: #1' })], prs: [] });
+  const coder = start({ role: 'coder', target: { card: cards[0] } });
+  assert.deepEqual([coder.raise, coder.model, coder.title, 'then' in coder], [false, settings.roles.coder.model, 'A-1 · One', false]);
+  const hard = start({ role: 'coder', hard: true, target: { card: cards[0] } });
+  assert.deepEqual([hard.raise, hard.model, hard.then.model], [true, settings.roles.lead.model, settings.roles.coder.hard.model]);
+  // With a stronger lead, only what is really above it needs a click.
+  const strong = start({ role: 'coder', hard: true, target: { card: cards[0] }, lead: { model: 'claude-opus-5-5', effort: 'medium' } });
+  assert.deepEqual([strong.raise, strong.model, strong.effort, strong.then.model, strong.then.effort], [true, 'claude-opus-5-5', 'medium', undefined, 'high']);
+  assert.match(strong.tell, /not started[\s\S]+Allow once/);
+  assert.match(hard.tell, /Allow twice/);
+  assert.equal(start({ role: 'coder', hard: true, target: { card: cards[0] }, lead: { model: 'claude-opus-5-5', effort: 'high' } }).raise, false);
+  assert.throws(() => start({ role: 'coder', target: { card: cards[0] }, lead: { model: 'x' } }), /--lead/);
+  assert.equal(coder.cwd, 'C:\\demo');
+  assert.throws(() => start({ role: 'coder', target: { card: cards[1] } }), /waits on A-1/);
+  assert.throws(() => start({ role: 'reviewer', target: { card: cards[0] } }), /pull request/);
+});
+
+test('muted roles skip the reasoning, others do not', () => {
+  const { cards } = board({ issues: [issue(1, 'A-1 · One')] });
+  const coder = (over, mute) => start({ role: 'coder', target: { card: cards[0] }, settings: { ...settings, mute }, ...over }).prompt;
+  assert.doesNotMatch(coder({}, []), /muted/);
+  assert.doesNotMatch(coder({}, ['scrum']), /muted/);
+  for (const text of [coder({}, ['coder']), coder({}, ['all']), coder({ mute: true }, [])]) assert.match(text, /You are muted/);
+  // Also for a role whose brief comes after the click.
+  assert.match(start({ role: 'coder', hard: true, mute: true, target: { card: cards[0] } }).then.message, /You are muted/);
+  assert.match(settingsProblems({ ...settings, mute: ['codr'] })[0], /mute/);
+});
+
+test('a reviewer session is shown with the PR but is not the builder', () => {
+  const s = session('r', 'Review of PR #5', { branch: 'feature/pr-5' });
+  const [card] = board({ issues: [issue(1, 'A-1 · One')], prs: [pull(5, 'A-1 · One', { closes: [1] })], sessions: [s] }).cards;
+  assert.deepEqual([card.sessions.length, card.reviewers.length, card.column], [0, 1, 'prereview']);
+});
+
+test('a brief is on the board until it has an epic', async () => {
+  const template = parseBrief((await read('team/templates/brief.md')).replaceAll('\r\n', '\n'), 'x');
+  assert.deepEqual([template.status, template.epic], ['draft', null]);
+  const b = { slug: 'x', path: 'x.md', updatedAt: '2026-01-01T00:00:00Z', ...parseBrief('# Name\n\nStatus: approved\nEpic: #12\n\nText', 'x') };
+  assert.deepEqual([b.name, b.status, b.epic, b.body], ['Name', 'approved', 12, 'Text']);
+  assert.equal(board({ briefs: [b] }).cards.length, 0);
+  assert.equal(board({ briefs: [{ ...b, epic: null }] }).cards[0].column, 'brief');
+});
+
+test('the report check finds what would go wrong on the board', async () => {
+  const pr = { number: 27, headSha: 'a'.repeat(40) };
+  const good = { ...JSON.parse(await read('team/templates/review.json')), headSha: pr.headSha };
+  assert.deepEqual(reportProblems(good, pr), []);
+  assert.match(reportProblems({ ...good, headSha: 'b' }, pr)[0], /newest commits/);
+  assert.equal(reportProblems({ ...good, findings: [{ ...good.findings[0], severity: 'blocker', plain: '', file: 'C:/x.ts' }] }, pr).length, 3);
+  assert.match(reportProblems({ ...good, findings: undefined }, pr)[0], /findings/);
+});
+
+test('the status says what is waiting, stuck, changed and free', () => {
+  const b = board({
+    issues: [issue(1, 'A-1 · One'), issue(2, 'A-2 · Two', { body: 'Depends on: #1' }), issue(3, 'A-3 · Three')],
+    prs: [pull(5, 'A-3 · Three', { closes: [3] })],
+    reports: { 5: { headSha: 'a'.repeat(40), findings: [{ status: 'open' }, { status: 'resolved' }] } },
+  });
+  const text = statusText({ name: 'Demo', ...b, before: { 1: 'ready', 2: 'ready', 3: 'building' } });
+  assert.match(text, /A-3 · Three: review report is in, 1 open findings/);
+  assert.match(text, /A-3 · Three: Building -> Your review/);
+  assert.match(text, /A-1 · One \(unblocks 1\)/);
+  assert.doesNotMatch(text.split('Can start now')[1], /A-2/);
+  assert.equal(findCard(b.cards, 'pr-5').key, 'A-3');
+  assert.equal(findCard(b.cards, 'a-1').number, 1);
+});

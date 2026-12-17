@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Agent board</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="left"><nav id="projects" class="projects" aria-label="Projects"></nav><button id="manage" type="button" class="quiet" aria-label="Add or remove a project" title="Add or remove a project">+</button></div>
+  <div class="sync"><a href="/guide.html" target="_blank">Guide</a><span id="sync" role="status"></span><button id="refresh" type="button" class="quiet">Refresh</button></div>
+</header>
+<nav id="tabs" class="tabs" aria-label="Views"></nav>
+<div id="problems"></div>
+<main id="view" tabindex="-1"><p class="empty">Reading GitHub…</p></main>
+<input type="file" id="pick-file" accept=".bpmn,.dmn,.mmd,.mermaid,.puml,.plantuml,.md,.markdown,.txt" hidden>
+<dialog id="panel" aria-labelledby="panel-title"></dialog>
+<dialog id="setup" aria-labelledby="setup-title"></dialog>
+<script type="module" src="/app.js"></script>
+<p id="said" class="visually-hidden" role="status"></p>
+</body>
+</html>

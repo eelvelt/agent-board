@@ -1,0 +1,22 @@
+{
+  "pr": 27,
+  "headSha": "<the full 40-character commit this review is about>",
+  "model": "claude-opus-5-5",
+  "createdAt": "2026-12-16T10:00:00Z",
+  "summary": "The conclusion in one or two sentences.",
+  "note": "What was not run or checked.",
+  "checked": ["What was looked at and found to be fine"],
+  "findings": [
+    {
+      "severity": "important",
+      "title": "The finding in one line",
+      "plain": "What happens, in plain language.",
+      "why": "Why it matters.",
+      "file": "src/file.ts",
+      "line": 42,
+      "code": "the lines it is about",
+      "comment": "Text to paste into the PR.",
+      "status": "open"
+    }
+  ]
+}

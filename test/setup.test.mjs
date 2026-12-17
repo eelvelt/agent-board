@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { firstParagraph, points, question, readBrief, sections, storyOf, things } from '../public/brief.js';
+import { markdown } from '../public/markdown.js';
+import { addFile, readDiagram, removeFile } from '../src/files.mjs';
+import { readBriefs } from '../src/local.mjs';
+import { accountFor, findClones, idFor, nameFor, newProject, put, readConfig, repoFromConfig, saveProjects } from '../src/setup.mjs';
+import { startProject, startSteps } from '../src/start.mjs';
+
+const root = await mkdtemp(join(tmpdir(), 'agent-board-'));
+after(() => rm(root, { recursive: true, force: true }));
+const gitConfig = (url) => `[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://github.com/Other/thing.git\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*\n`;
+async function clone(name, url) {
+  await mkdir(join(root, name, '.git'), { recursive: true });
+  await writeFile(join(root, name, '.git', 'config'), gitConfig(url));
+}
+await clone('one', 'https://github.com/Example/one.git');
+await clone('two', 'git@github.com:Example/two-things.git');
+await clone('lab', 'https://gitlab.example.org/Example/lab.git');
+await mkdir(join(root, 'two', 'ux'));
+await writeFile(join(root, 'two', 'ux', 'a.html'), '');
+
+const accounts = [{ login: 'work', active: true }, { login: 'Home', active: false }];
+const one = { id: 'one', name: 'One', repo: 'example/ONE', dir: join(root, 'one'), account: 'work' };
+
+test('the repository comes from origin, without any password in the address', () => {
+  for (const url of ['https://github.com/A/b.git', 'https://github.com/A/b', 'https://user:secret@github.com/A/b.git', 'git@github.com:A/b.git', 'ssh://git@github.com/A/b.git']) assert.equal(repoFromConfig(gitConfig(url)), 'A/b', url);
+  assert.equal(repoFromConfig(gitConfig('https://evil.example/github.com/A/b')), null);
+  assert.equal(repoFromConfig('[core]\n'), null);
+});
+
+test('name, id and account are filled in sensibly', () => {
+  assert.deepEqual([nameFor('A/orders-api'), nameFor('A/ABC-Shop')], ['Orders api', 'ABC Shop']);
+  assert.deepEqual([idFor('ABC Shop', []), idFor('One', ['one', 'one-2']), idFor('***', [])], ['abc-shop', 'one-3', 'project']);
+  assert.equal(accountFor('example/x', [one], accounts), 'work');
+  assert.equal(accountFor('home/x', [one], accounts), 'Home');
+});
+
+test('clones next to a project are found, without the ones already on the board', async () => {
+  const found = (await findClones([one], join(root, 'board'))).filter((c) => c.dir.toLowerCase().startsWith(root.replaceAll('\\', '/').toLowerCase()));
+  assert.deepEqual(found.map((c) => [c.repo, c.designs]), [['Example/two-things', 'ux']]);
+});
+
+test('a new project is checked before it is saved', async () => {
+  const add = (input) => newProject(input, [one], accounts);
+  const p = await add({ dir: `"${join(root, 'two')}"` });
+  assert.deepEqual([p.id, p.name, p.repo, p.designs, p.account], ['two-things', 'Two things', 'Example/two-things', 'ux', 'work']);
+  assert.equal('designs' in (await add({ dir: join(root, 'two'), designs: '' })), false);
+  await assert.rejects(add({ dir: 'two' }), /full path/);
+  await assert.rejects(add({ dir: join(root, 'none') }), /no folder/);
+  await assert.rejects(add({ dir: join(root, 'lab') }), /not a clone/);
+  await assert.rejects(add({ dir: join(root, 'one') }), /already on the board/);
+  await assert.rejects(add({ dir: join(root, 'two'), designs: '../one' }), /no folder/);
+  await assert.rejects(add({ dir: join(root, 'two'), account: 'stranger' }), /not signed in/);
+});
+
+test('the first start makes config.json, and a broken one is never replaced', async () => {
+  const file = join(root, 'first.json');
+  assert.deepEqual(await readConfig(file), { port: 4317, refreshSeconds: 60, projects: [] });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).projects, []);
+  await writeFile(file, '{ half');
+  await assert.rejects(readConfig(file), /can't be read/);
+  assert.equal(await readFile(file, 'utf8'), '{ half');
+});
+
+test('saving keeps the other settings', async () => {
+  const file = join(root, 'config.json');
+  await writeFile(file, JSON.stringify({ port: 1, projects: [one] }));
+  await saveProjects(file, (l) => [...l, { id: 'x' }]);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual([saved.port, saved.projects.map((p) => p.id)], [1, ['one', 'x']]);
+});
+
+test('a repository is connected to a project that has none, which keeps its id and name', async () => {
+  const fresh = { id: 'shop', name: 'My shop' };
+  const p = await newProject({ connect: 'shop', dir: join(root, 'two') }, [one, fresh], accounts);
+  assert.deepEqual([p.id, p.name, p.repo], ['shop', 'My shop', 'Example/two-things']);
+  assert.deepEqual(put(p)([one, fresh]).map((x) => x.repo), ['example/ONE', 'Example/two-things']);
+  await assert.rejects(newProject({ connect: 'one', dir: join(root, 'two') }, [one, fresh], accounts), /already has/);
+});
+
+test('a new project starts with a brief, and the steps follow from what exists', async () => {
+  const p = await startProject({ name: ' My  shop ', what: 'Sells things.\nStatus: approved\nEpic: #3', not: '- A till\n\nA warehouse' }, [], root);
+  assert.deepEqual([p.id, p.name], ['my-shop', 'My shop']);
+  const [brief] = await readBriefs(join(root, 'data', 'my-shop', 'briefs'));
+  assert.deepEqual([brief.name, brief.status, brief.epic], ['My shop', 'draft', null]);
+  assert.match(brief.body, /- A till\n- A warehouse/);
+  await assert.rejects(startProject({ name: 'my shop' }, [p], root), /already a project/);
+  // The folder of a removed project is never reused.
+  assert.equal((await startProject({ name: 'My shop', what: 'x' }, [], root)).id, 'my-shop-2');
+
+  const now = (over) => startSteps({ project: p, cards: [], briefs: [brief], plans: [], ...over })?.findIndex((s) => s.current);
+  assert.equal(now({ briefs: [] }), 0);
+  assert.equal(now(), 1);
+  const approved = [{ ...brief, status: 'approved' }];
+  assert.equal(now({ briefs: approved }), 2);
+  assert.equal(now({ briefs: approved, plans: [{}] }), 3);
+  assert.equal(now({ briefs: approved, plans: [{}], project: { ...p, repo: 'a/b' } }), 4);
+  assert.equal(now({ cards: [{ number: 1 }] }), undefined);
+});
+
+test('every heading of the template has its own place, and empty ones are left out', async () => {
+  const template = await readFile(new URL('../team/templates/brief.md', import.meta.url), 'utf8');
+  const text = template.replace(/^[\s\S]*?(?=## )/, '');
+  assert.deepEqual(readBrief(text), { other: [] });
+  assert.deepEqual(sections(text.replace(/<[^>]*>/g, 'x')).map((s) => s.kind), ['must', 'why', 'is', 'not', 'goal', 'fixed', 'story', 'open']);
+  const p = readBrief('## Why\nTo test.\n\n## Non-negotiables\n- No accounts\n- <more>\n\n## What it is\n- <x>\n\n## Budget\nNone yet, ask.\n\n## Open questions\r\n- None.\r\n');
+  assert.deepEqual(p, { why: 'To test.', must: '- No accounts', other: [{ kind: 'other', title: 'Budget', text: 'None yet, ask.' }] });
+});
+
+test('lists are split in points, and anything else is left as it is', () => {
+  assert.deepEqual(points('- a\n  goes on\n\n* b'), ['a goes on', 'b']);
+  for (const t of ['Text', '- a\n  - under a', '- a\n\nText', '1. a', '']) assert.equal(points(t), null, t);
+  assert.deepEqual(question('Where does it run? Recommendation: on the PC. No cost.'), { q: 'Where does it run?', advice: 'On the PC. No cost.' });
+  assert.deepEqual(question('Where?'), { q: 'Where?', advice: '' });
+  assert.deepEqual(things('## Why\nBecause\n\n## What it is\n- a\n- b'), ['Because', 'a', 'b']);
+});
+
+test('the first paragraph skips titles, badges and lists', () => {
+  assert.equal(firstParagraph('# Title\n\n[![Build](https://x/y.svg)](https://x) ![b](c)\n\n- a list\n\n**It** does\nthings.\n\nMore.'), '**It** does things.');
+  assert.equal(firstParagraph('# Title\nDirectly below.'), 'Directly below.');
+  assert.equal(firstParagraph('# Title\n\n- only a list'), '');
+  assert.equal(storyOf('# T\n\nx\n\n## The story\nSam waters plants.\n\n## Build\ny'), 'Sam waters plants.');
+});
+
+test('a text file can be the start of a brief, and is kept as it was', async () => {
+  const text = '# My plan\n\nStatus: approved\n\n## Why\nPlants die.\n';
+  const p = await startProject({ name: 'Plants', what: 'For Sam.', file: { name: 'plan.md', text } }, [], root);
+  const [b] = await readBriefs(join(root, 'data', p.id, 'briefs'));
+  assert.deepEqual([b.status, b.files.map((f) => f.name), readBrief(b.body).why], ['draft', ['plan.md'], undefined]);
+  assert.match(readBrief(b.body).words, /^For Sam\.[\s\S]+\*\*My plan\*\*[\s\S]+\*\*Why\*\*[\s\S]+Plants die\.$/);
+  assert.equal(await readDiagram(b.dir, 'plan.md'), text);
+  await assert.rejects(startProject({ name: 'X1', file: { name: 'plan.docx', text } }, [], root), /\.txt or \.md/);
+  await assert.rejects(startProject({ name: 'X1', file: { name: 'a.txt', text: ' ' } }, [], root), /empty/);
+  const long = await startProject({ name: 'Long', file: { name: 'a.txt', text: 'word '.repeat(9000) } }, [], root);
+  assert.match((await readBriefs(join(root, 'data', long.id, 'briefs')))[0].body, /The rest is in a\.txt\./);
+});
+
+test('what you fill in as non-negotiable is in the first brief', async () => {
+  const p = await startProject({ name: 'Firm', what: 'x', must: 'No accounts\n- Free' }, [], root);
+  const [b] = await readBriefs(join(root, 'data', p.id, 'briefs'));
+  assert.equal(readBrief(b.body).must, '- No accounts\n- Free');
+});
+
+test('a diagram file stays in its own folder and is never overwritten or thrown away', async () => {
+  const dir = join(root, 'data', 'firm', 'briefs', 'firm');
+  const text = '<definitions id="a"></definitions>';
+  await addFile(dir, { name: 'flow juli.bpmn', text });
+  assert.deepEqual((await readBriefs(join(dir, '..')))[0].files.map((f) => f.name), ['flow juli.bpmn']);
+  assert.equal(await readDiagram(dir, 'flow juli.bpmn'), text);
+  await assert.rejects(addFile(dir, { name: 'flow juli.bpmn', text }), /already/);
+  for (const name of ['../x.bpmn', 'a/b.dmn', 'x.html', 'C:x.bpmn', '.bpmn']) await assert.rejects(addFile(dir, { name, text }), /can’t be added/, name);
+  await assert.rejects(addFile(dir, { name: 'b.dmn', text: 'hello' }), /not a DMN/);
+  assert.equal(await readDiagram(dir, '../firm.md'), null);
+  await removeFile(dir, 'flow juli.bpmn');
+  assert.equal((await readBriefs(join(dir, '..')))[0].files.length, 0);
+  await assert.rejects(removeFile(dir, 'flow juli.bpmn'), /not there/);
+});
+
+test('markdown: tables and relative links work, and nothing unsafe gets through', () => {
+  const html = markdown('## H\n\n| a | b |\n|---|---|\n| [d](docs/a.md) | <script> |\n\n[x](javascript:alert) [y](#top)', 'A/b', { base: 'https://github.com/A/b/blob/main/README.md', levels: true });
+  assert.match(html, /<h3>H<\/h3>/);
+  assert.match(html, /href="https:\/\/github\.com\/A\/b\/blob\/main\/docs\/a\.md"/);
+  assert.doesNotMatch(html, /<script|javascript:|#top/);
+});

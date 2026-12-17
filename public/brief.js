@@ -1,0 +1,74 @@
+// Reads a brief by its headings, so Home can give every part its own place.
+
+const KINDS = [
+  ['must', /^non[- ]?negotiables?$/i],
+  ['open', /^(still )?open( questions| points)?$/i],
+  ['why', /^why$/i],
+  ['story', /^(the )?story$/i],
+  ['words', /^in your own words$/i],
+  ['is', /^what it is$/i],
+  ['not', /^what it is not$/i],
+  ['goal', /^done when$/i],
+  ['fixed', /^(fixed choices|decisions)$/i],
+];
+// Lines from the template that nobody filled in yet, and "none".
+const EMPTY = /^\s*(?:[-*]\s*)?(?:<[^>]*>|none\.?|nothing\.?)?\s*$/i;
+
+/** [{ kind, title, text }] in the brief's own order. A heading without content is left out. */
+export function sections(body) {
+  return String(body ?? '').split(/^(?=##\s)/m).flatMap((section) => {
+    const lines = section.split(/\r?\n/);
+    const title = /^##\s+(.+?)\s*$/.exec(lines[0])?.[1] ?? null;
+    const text = lines.slice(title ? 1 : 0).filter((l) => !l.trim() || !EMPTY.test(l)).join('\n').trim();
+    return text ? [{ kind: KINDS.find(([, re]) => title && re.test(title))?.[0] ?? 'other', title, text }] : [];
+  });
+}
+
+/** { must, open, why, ... } as Markdown, and `other` for headings the template doesn't have. */
+export function readBrief(body) {
+  const out = { other: [] };
+  for (const s of sections(body)) {
+    if (s.kind === 'other') out.other.push(s);
+    else out[s.kind] = out[s.kind] ? `${out[s.kind]}\n\n${s.text}` : s.text;
+  }
+  return out;
+}
+
+/** The items of a plain list. Null when the text is more than that, so it must be shown as it is. */
+export function points(text) {
+  const items = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const item = /^[-*+]\s+(.+)$/.exec(line);
+    if (item) items.push(item[1].trim());
+    else if (items.length && /^\s+(?![-*+]\s|\d+[.)]\s)\S/.test(line)) items[items.length - 1] += ` ${line.trim()}`;
+    else return null;
+  }
+  return items.length ? items : null;
+}
+
+/** "Where does it run? Recommendation: here." -> the question and the advice. */
+export function question(item) {
+  const [q, ...rest] = item.split(/\s*\**Recommendation:\**\s*/i);
+  const advice = rest.join(' ').trim();
+  return { q: q.trim(), advice: advice ? advice[0].toUpperCase() + advice.slice(1) : '' };
+}
+
+/** Every separate thing in a brief, to notice what is new. */
+export const things = (body) => sections(body).flatMap((s) => points(s.text) ?? [s.text]);
+
+/** The first real paragraph of a README or epic: no headings, lists, tables, badges or HTML. */
+export function firstParagraph(text) {
+  const plain = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/^```[\s\S]*?^```/gm, '');
+  for (const block of plain.split(/\r?\n\s*\r?\n/)) {
+    const lines = block.split(/\r?\n/).filter((l) => !/^\s*#{1,6}\s/.test(l));
+    const t = lines.join(' ').trim();
+    if (!t || /^([-*+]\s|\d+[.)]\s|[|><])/.test(t) || /\*\*depends on/i.test(t)) continue;
+    if (!t.replace(/!?\[(?:!\[[^\]]*\]\([^)]*\)|[^\]]*)\]\([^)]*\)/g, '').trim()) continue;
+    return t;
+  }
+  return '';
+}
+
+/** The text under "## The story" in a README. */
+export const storyOf = (text) => sections(text).find((s) => s.kind === 'story')?.text ?? '';

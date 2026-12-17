@@ -1,0 +1,315 @@
+// The board's local server. Listens on this computer only. Two things change something, after a
+// click on the page: merging a PR, and writing down which findings must be fixed. The projects window
+// also changes config.json, and Home can add a diagram file to a brief.
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fixInstructions, fixRequest, mergeBlocks, reviewedSignal, squashMessage } from './src/actions.mjs';
+import { buildBoard } from './src/board.mjs';
+import { addFile, MAX_FILE, readDiagram, removeFile } from './src/files.mjs';
+import { readFixes, removeFix, writeFix } from './src/fixes.mjs';
+import { commitMessages, mergePr, readAccounts } from './src/github.mjs';
+import { readBriefs, readDesigns } from './src/local.mjs';
+import { mapOf, readGitHub, readLocal } from './src/project.mjs';
+import { startProject, startSteps } from './src/start.mjs';
+import { accountFor, findClones, nameFor, newProject, put, readConfig, saveProjects } from './src/setup.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const config = await readConfig(join(here, 'config.json'));
+const demo = process.argv.includes('--demo') ? (await import('./test/demo.mjs')).demoProject() : null;
+const port = Number(process.env.PORT ?? config.port) + (demo && !process.env.PORT ? 1 : 0);
+let projects = demo ? [demo.project] : config.projects;
+// A project from before there were codes gets one now.
+if (!demo && projects.some((p) => !p.code)) projects = await saveProjects(join(here, 'config.json'), (list) => list);
+
+const github = new Map(); // project id -> { data, readAt, error, pending }
+
+/** GitHub data at most `refreshSeconds` old. After a failed read the last good data stays, with the error. */
+async function fromGitHub(project, force) {
+  if (demo) return { data: demo.github(), readAt: Date.now(), error: null };
+  const entry = github.get(project.id) ?? { data: null, readAt: 0, triedAt: 0, error: null, pending: null };
+  github.set(project.id, entry);
+  const stale = Date.now() - entry.triedAt > config.refreshSeconds * 1000;
+  if ((stale || force) && !entry.pending) {
+    entry.pending = (async () => {
+      try {
+        Object.assign(entry, { data: await readGitHub(project), readAt: Date.now(), error: null });
+      } catch (e) {
+        entry.error = e.message;
+      } finally {
+        entry.triedAt = Date.now();
+        entry.pending = null;
+      }
+    })();
+  }
+  if (!entry.data || force) await entry.pending;
+  return entry;
+}
+
+async function projectData(project, force) {
+  const [gh, local, designs] = await Promise.all([
+    fromGitHub(project, force),
+    demo ? { sessions: demo.sessions(), found: true, reports: demo.reports(), problems: [], briefs: demo.briefs(), fixes: demo.fixes, plans: [] } : readLocal(project, here),
+    project.designs ? readDesigns(join(project.dir, project.designs)) : [],
+  ]);
+  const problems = [...local.problems];
+  if (gh.error) problems.push(gh.error);
+  if (!local.found) problems.push('No Claude desktop sessions were found on this computer, so tickets show no agent.');
+  const { issues = [], prs = [], external = {}, readme = null, map = null } = gh.data ?? {};
+  const board = buildBoard({ repo: project.repo ?? '', issues, prs, external, sessions: local.sessions, reports: local.reports, briefs: local.briefs, fixes: local.fixes });
+  for (const card of board.cards) {
+    if (card.column === 'review') card.mergeBlocks = mergeBlocks(card.pr, card.report);
+    if (card.fix && card.fix.kind !== 'reviewed') card.fixMessage = fixInstructions({ project, card, fix: card.fix, boardDir: here.replaceAll('\\', '/') }).message;
+  }
+  return {
+    id: project.id,
+    name: project.name,
+    code: project.code ?? null,
+    repo: project.repo ?? null,
+    readAt: project.repo ? gh.readAt : null,
+    // The lead can add a project or connect a repository too, so the page hears about it here.
+    projects: projects.map(({ id, name }) => ({ id, name })),
+    readme,
+    map: mapOf(project, map, local.mapDraft),
+    briefs: local.briefs.map(({ slug, name, status, epic, body, files = [], updatedAt }) => ({ slug, name, status, epic, body, files, updatedAt })),
+    plans: local.plans,
+    // Without the project's data there is no telling which steps are done.
+    steps: gh.error ? null : startSteps({ project, cards: board.cards, briefs: local.briefs, plans: local.plans }),
+    problems,
+    designs,
+    ...board,
+  };
+}
+
+class Refused extends Error {}
+
+/** What the projects window shows: the projects, and clones that are not on the board yet. */
+async function setup() {
+  const [clones, accounts] = await Promise.all([findClones(projects, here), readAccounts()]);
+  return {
+    projects: projects.map(({ id, name, code, repo, dir }) => ({ id, name, code, repo: repo ?? null, dir: dir ?? null })),
+    clones: clones.map((c) => ({ ...c, name: nameFor(c.repo), account: accountFor(c.repo, projects, accounts) })),
+    accounts: accounts.map((a) => a.login),
+  };
+}
+
+async function changeProjects(action, body) {
+  const file = join(here, 'config.json');
+  if (action === 'remove') {
+    if (!projects.some((p) => p.id === body.id)) throw new Refused('That project is not on the board.');
+    projects = await saveProjects(file, (list) => list.filter((p) => p.id !== body.id));
+    github.delete(body.id);
+    return { message: 'Removed from the board.' };
+  }
+  if (action === 'new') {
+    let started;
+    try {
+      started = await startProject(body, projects, here);
+    } catch (e) {
+      throw new Refused(e.message);
+    }
+    projects = await saveProjects(file, put(started));
+    return { message: `${started.name} is on the board.`, id: started.id };
+  }
+  let project;
+  try {
+    project = await newProject(body, projects, await readAccounts());
+  } catch (e) {
+    throw new Refused(e.message);
+  }
+  github.delete(project.id);
+  // Read it once before it is saved, so a project that can't be read never gets on the board.
+  const entry = await fromGitHub(project, true);
+  if (entry.error) {
+    github.delete(project.id);
+    throw new Refused(`${entry.error}${project.account ? ` (as ${project.account})` : ''}`);
+  }
+  projects = await saveProjects(file, put(project));
+  return { message: `${project.name} is on the board.`, id: project.id };
+}
+
+const merging = new Set();
+
+/** One click on the page. Everything is checked again here, on fresh GitHub data. */
+async function act(project, number, action, body) {
+  const data = await projectData(project, true);
+  if (data.problems.length && !demo) throw new Refused(data.problems[0]);
+  const card = data.cards.find((x) => x.pr?.number === number);
+  if (!card) throw new Refused(`PR #${number} is not on this board.`);
+  const { pr, report } = card;
+
+  if (action === 'withdraw') {
+    const fix = demo ? demo.fixes[number] : (await readFixes(here, project.id))[number];
+    if (demo) delete demo.fixes[number];
+    else await removeFix(here, project.id, number);
+    return { message: fix?.status === 'sent' && fix.kind !== 'reviewed' ? 'Withdrawn here. The agent already has the request, so tell it to stop if it should.' : 'Withdrawn.' };
+  }
+  if (body.headSha !== pr.headSha) throw new Refused('The PR has new commits since you opened it. Look at it again.');
+  if (action === 'reviewed') {
+    let signal;
+    try {
+      signal = reviewedSignal(pr);
+    } catch (e) {
+      throw new Refused(e.message);
+    }
+    if (card.fix && card.fix.kind !== 'reviewed') throw new Refused('A fix was asked for on this commit. Withdraw that first.');
+    if (demo) demo.fixes[number] = signal;
+    else await writeFix(here, project.id, signal);
+    return { message: 'The lead gets the signal.' };
+  }
+  if (action === 'fix') {
+    let fix;
+    try {
+      fix = fixRequest({ pr, report, picked: body.findings, note: body.note });
+    } catch (e) {
+      throw new Refused(e.message);
+    }
+    if (demo) demo.fixes[number] = fix;
+    else await writeFix(here, project.id, fix);
+    return { message: 'Asked for.' };
+  }
+  const why = mergeBlocks(pr, report);
+  if (card.fix && card.fix.kind !== 'reviewed') why.push('A fix was asked for on this commit.');
+  if (why.length) throw new Refused(why.join(' '));
+  const key = `${project.id}/${number}`;
+  if (merging.has(key)) throw new Refused('This PR is already being merged.');
+  merging.add(key);
+  try {
+    if (demo) demo.merge(number);
+    else await mergePr(project, { number, headSha: pr.headSha, ...squashMessage(pr, await commitMessages(project, number)) });
+  } catch (e) {
+    throw new Refused(e.message);
+  } finally {
+    merging.delete(key);
+  }
+  if (!demo) await fromGitHub(project, true);
+  return { message: 'Merged.' };
+}
+
+const briefOf = async (project, slug) => (await readBriefs(join(here, 'data', project.id, 'briefs'))).find((b) => b.slug === slug);
+
+async function changeFiles(project, slug, action, body) {
+  const brief = await briefOf(project, slug);
+  if (!brief) throw new Refused('This brief is not there any more.');
+  if (brief.status === 'approved') throw new Refused('This brief is approved. Tell the lead what should change.');
+  try {
+    if (action === 'add') await addFile(brief.dir, body);
+    else await removeFile(brief.dir, body.name);
+  } catch (e) {
+    throw new Refused(e.message);
+  }
+  return { message: `${body.name} is ${action === 'add' ? 'added' : 'removed'}.` };
+}
+
+async function readBody(req, max = 20_000) {
+  let text = '';
+  for await (const chunk of req) {
+    text += chunk;
+    if (text.length > max) throw new Refused('That is too much text.');
+  }
+  try {
+    return Object(JSON.parse(text));
+  } catch {
+    throw new Refused('The request is not valid.');
+  }
+}
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+};
+
+async function sendFile(res, root, path, headers = {}) {
+  const file = resolve(root, path);
+  const type = TYPES[extname(file).toLowerCase()];
+  if (!file.startsWith(resolve(root) + sep) || !type) return send(res, 404, 'Not found');
+  try {
+    const body = await readFile(file);
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...headers });
+    res.end(body);
+  } catch {
+    send(res, 404, 'Not found');
+  }
+}
+
+function send(res, status, body) {
+  const json = typeof body !== 'string';
+  res.writeHead(status, { 'content-type': json ? TYPES['.json'] : 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(json ? JSON.stringify(body) : body);
+}
+
+const APP_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// Design files are shown as pictures: their scripts don't run.
+const DESIGN_CSP = "default-src 'none'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'self'; sandbox";
+
+const server = createServer(async (req, res) => {
+  try {
+    // Refuses other host names, so a website can't reach the board through a DNS trick.
+    if (![`localhost:${port}`, `127.0.0.1:${port}`].includes(req.headers.host)) return send(res, 403, 'Forbidden');
+    // config.json can change while the board runs: the lead adds projects there too.
+    if (!demo) projects = await readFile(join(here, 'config.json'), 'utf8').then((t) => JSON.parse(t).projects).catch(() => projects);
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const path = decodeURIComponent(url.pathname);
+
+    if (req.method === 'POST') {
+      // Only the board's own page may do this. A page on another site always sends its own origin.
+      if (req.headers.origin !== `http://${req.headers.host}` || req.headers['content-type'] !== 'application/json') return send(res, 403, 'Forbidden');
+      const a = /^\/api\/projects\/([\w-]+)\/prs\/(\d+)\/(merge|fix|reviewed|withdraw)$/.exec(path);
+      const project = a && projects.find((p) => p.id === a[1]);
+      const change = !demo && /^\/api\/setup\/(add|new|remove)$/.exec(path)?.[1];
+      const f = !demo && /^\/api\/projects\/([\w-]+)\/files\/([^/]+)\/(add|remove)$/.exec(path);
+      const owner = f && projects.find((p) => p.id === f[1]);
+      if (!project && !change && !owner) return send(res, 404, 'Not found');
+      try {
+        if (change) return send(res, 200, await changeProjects(change, await readBody(req, change === 'new' ? MAX_FILE * 2 : undefined)));
+        // Quotes and line ends take two characters in JSON.
+        if (owner) return send(res, 200, await changeFiles(owner, f[2], f[3], await readBody(req, MAX_FILE * 2)));
+        return send(res, 200, await act(project, Number(a[2]), a[3], await readBody(req)));
+      } catch (e) {
+        if (e instanceof Refused) return send(res, 409, e.message);
+        throw e;
+      }
+    }
+    if (req.method !== 'GET') return send(res, 405, 'Not allowed');
+
+    if (path === '/api/guide') return send(res, 200, { text: await readFile(join(here, 'GUIDE.md'), 'utf8') });
+    if (path === '/api/setup' && !demo) return send(res, 200, await setup());
+    if (path === '/api/projects') return send(res, 200, projects.map(({ id, name }) => ({ id, name })));
+    const api = /^\/api\/projects\/([\w-]+)$/.exec(path);
+    if (api) {
+      const project = projects.find((p) => p.id === api[1]);
+      return project ? send(res, 200, await projectData(project, url.searchParams.has('refresh'))) : send(res, 404, 'Unknown project');
+    }
+    const file = !demo && /^\/api\/projects\/([\w-]+)\/files\/([^/]+)\/([^/]+)$/.exec(path);
+    if (file) {
+      const project = projects.find((p) => p.id === file[1]);
+      const brief = project && (await briefOf(project, file[2]));
+      const text = brief ? await readDiagram(brief.dir, file[3]) : null;
+      return text == null ? send(res, 404, 'This file is not there any more.') : send(res, 200, { text });
+    }
+    const design = /^\/designs\/([\w-]+)\/(.+)$/.exec(path);
+    if (design) {
+      const project = projects.find((p) => p.id === design[1]);
+      if (!project?.designs) return send(res, 404, 'Not found');
+      return sendFile(res, join(project.dir, project.designs), design[2], { 'content-security-policy': DESIGN_CSP });
+    }
+    return sendFile(res, join(here, 'public'), path === '/' ? 'index.html' : path.slice(1), { 'content-security-policy': APP_CSP });
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) send(res, 500, 'The board hit an error. See the window it runs in.');
+  }
+});
+
+server.on('error', (e) => {
+  console.error(e.code === 'EADDRINUSE' ? `Port ${port} is in use. The board may already be running: http://localhost:${port}` : e);
+  process.exit(1);
+});
+server.listen(port, '127.0.0.1', () => console.log(`Agent board: http://localhost:${port}${demo ? ' (demo data)' : ''}`));

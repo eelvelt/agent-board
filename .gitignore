@@ -1,0 +1,10 @@
+# Yours: your projects, briefs, reports and own rules. Never share these.
+/config.json
+/data/
+/team/my-rules.md
+/ux/
+
+*.tmp
+*.log
+node_modules/
+.claude/
