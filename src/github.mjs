@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { latestChecks } from './board.mjs';
+import { docsQuery, readDocs as docsFrom } from './docs.mjs';
 
 const run = promisify(execFile);
 
@@ -53,6 +54,16 @@ export async function readMap(repo, account) {
     return { url, text: Buffer.from(content, 'base64').toString('utf8') };
   } catch {
     return null;
+  }
+}
+
+/** The documents for the tabs ADR and Design system, in one question. Nothing found, or no answer, gives no tabs. */
+export async function readDocs(repo, account) {
+  const [owner, name] = repo.split('/');
+  try {
+    return docsFrom((await graphql(docsQuery(), { owner, name }, account)).repository, repo);
+  } catch {
+    return [];
   }
 }
 

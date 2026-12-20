@@ -64,6 +64,15 @@ The Specs tab draws `docs/map.md` from the default branch. As long as that file 
 
 A mistake is shown above the map with its line; the rest is still drawn. `node team.mjs map <project> [file]` does the same check.
 
+## ADR and Design system
+
+The tabs ADR and Design system come after Specs, and only for a project that has at least one document for them. They read the default branch on GitHub: `docs/adr/` and `docs/design/`. A folder gives every `.md` file in it except `README.md`, sorted by name; a path to one `.md` file works too. One table in `src/docs.mjs` says which tab shows what, so another tab, such as Security, is one line there.
+
+- The list shows each document's title (its first `# ` heading, otherwise the file name) and its status (the line `Status:`, if there is one). The search field filters on title and text.
+- A click shows the whole document. Links in it that point to other files go to GitHub. The address is `#/<project>/<tab>/<file>`, so a link works, and back too.
+- A document that is too big, or not text, shows only its title and a link.
+- The tabs only read. Changing or removing a document is not in the board yet.
+
 ## Where a ticket stands
 
 | Column | When |

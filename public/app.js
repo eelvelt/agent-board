@@ -1,5 +1,6 @@
 import { firstParagraph, points, question, readBrief, storyOf, things } from './brief.js';
 import { diagramHtml, kindOf } from './diagrams.js';
+import { docsHtml } from './docs.js';
 import { esc, markdown, safeUrl } from './markdown.js';
 import { specsHtml } from './specs.js';
 
@@ -14,15 +15,21 @@ const VIEWS = [
   ['stories', 'Stories'],
   ['designs', 'Designs'],
 ];
+/** The tabs of the project on screen: after Specs come the ones for its documents, if it has any. */
+const viewsOf = (project) => {
+  const docs = state.data && state.data.id === project ? (state.data.docs ?? []) : [];
+  return [...VIEWS.slice(0, 2), ...docs.map((t) => [t.id, t.name]), ...VIEWS.slice(2)];
+};
 
 const state = { projects: [], data: null, seen: '', failed: null };
 
 /* ---------- address: #/project/view/item ---------- */
 function route() {
-  const [project, view, item] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  const [rawProject, view, item] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  const project = state.projects.find((p) => p.id === rawProject)?.id ?? state.projects[0]?.id;
   return {
-    project: state.projects.find((p) => p.id === project)?.id ?? state.projects[0]?.id,
-    view: VIEWS.some(([v]) => v === view) ? view : 'home',
+    project,
+    view: viewsOf(project).some(([v]) => v === view) ? view : 'home',
     item: item || null,
   };
 }
@@ -801,12 +808,19 @@ function renderSync() {
 let viewHtml = '';
 /** What the page lends to the Specs tab. */
 const drawSpecs = (d, r) => specsHtml(d, r, route().item, { ic, href, say: sayHtml, folds: foldsOf(d) });
-const drawView = (d, r) => ({ home: homeHtml, specs: drawSpecs, board: boardHtml, stories: storiesHtml, designs: designsHtml })[r.view](d, r);
+let docQuery = '';
+let docQueryFor = '';
+const drawDocs = (d, r) => {
+  // Each tab starts with an empty search.
+  if (docQueryFor !== `${r.project}/${r.view}`) [docQuery, docQueryFor] = ['', `${r.project}/${r.view}`];
+  return docsHtml(d, r, d.docs.find((t) => t.id === r.view), route().item, docQuery, { ic, href });
+};
+const drawView = (d, r) => ({ home: homeHtml, specs: drawSpecs, board: boardHtml, stories: storiesHtml, designs: designsHtml })[r.view]?.(d, r) ?? drawDocs(d, r);
 
 function render() {
   const r = route();
   $('projects').innerHTML = state.projects.map((p) => `<a href="${esc(href({ project: p.id, view: r.view }))}"${p.id === r.project ? ' aria-current="page"' : ''}>${esc(p.name)}</a>`).join('');
-  $('tabs').innerHTML = VIEWS.map(([id, name]) => `<a href="${esc(href({ project: r.project, view: id }))}"${id === r.view ? ' aria-current="page"' : ''}>${name}</a>`).join('');
+  $('tabs').innerHTML = viewsOf(r.project).map(([id, name]) => `<a href="${esc(href({ project: r.project, view: id }))}"${id === r.view ? ' aria-current="page"' : ''}>${name}</a>`).join('');
   renderSync();
   const d = state.data;
   if (!d || d.id !== r.project) return;
@@ -971,6 +985,14 @@ $('view').addEventListener(
 $('view').addEventListener('click', (e) => {
   const fold = e.target.closest('[data-fold]')?.dataset.fold;
   if (fold) for (const lane of $('view').querySelectorAll('.lane')) lane.open = fold === 'expand';
+});
+$('view').addEventListener('input', (e) => {
+  if (e.target.id !== 'doc-q') return;
+  docQuery = e.target.value;
+  const caret = e.target.selectionStart;
+  render();
+  $('doc-q')?.focus();
+  $('doc-q')?.setSelectionRange(caret, caret);
 });
 $('view').addEventListener('change', (e) => {
   if (e.target.id !== 'epic') return;
