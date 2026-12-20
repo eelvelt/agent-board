@@ -56,7 +56,7 @@ async function projectData(project, force) {
   const problems = [...local.problems];
   if (gh.error) problems.push(gh.error);
   if (!local.found) problems.push('No Claude desktop sessions were found on this computer, so tickets show no agent.');
-  const { issues = [], prs = [], external = {}, readme = null, map = null } = gh.data ?? {};
+  const { issues = [], prs = [], external = {}, readme = null, map = null, docs = [] } = gh.data ?? {};
   const board = buildBoard({ repo: project.repo ?? '', issues, prs, external, sessions: local.sessions, reports: local.reports, briefs: local.briefs, fixes: local.fixes });
   for (const card of board.cards) {
     if (card.column === 'review') card.mergeBlocks = mergeBlocks(card.pr, card.report);
@@ -71,6 +71,7 @@ async function projectData(project, force) {
     // The lead can add a project or connect a repository too, so the page hears about it here.
     projects: projects.map(({ id, name }) => ({ id, name })),
     readme,
+    docs,
     map: mapOf(project, map, local.mapDraft),
     briefs: local.briefs.map(({ slug, name, status, epic, body, files = [], updatedAt }) => ({ slug, name, status, epic, body, files, updatedAt })),
     plans: local.plans,

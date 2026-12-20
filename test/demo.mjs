@@ -28,6 +28,17 @@ export function session(id, title, over = {}) {
 
 const MAP = '# When someone orders\n1. **Order.** A customer orders in the shop.\n2. **Pack.** The order goes to the warehouse.\n\n# Parts\n\n## Customer\nBuys things.\n- place: left, outside\n\n## Shop\nShows the products and takes the order.\n- place: middle\n- from Customer: order [1]\n- to Warehouse: what to pack [2]\n- stories: DEMO\n\n## Warehouse\nPacks the order.\n- place: right, outside\n\n# Decisions\n- 0001 Shop: Do I need an account to order? No. An email address is enough.\n\n# Open questions\n- Warehouse: How does it say that something is sold out? [gap]\n';
 
+const DOCS = [
+  { id: 'adr', name: 'ADR', docs: [
+    ['0001-use-email-for-sign-in.md', '# ADR-0001 · Use the email address to sign in\n\nStatus: Accepted\n\n## Decision\nA customer signs in with an email address. No separate user name.\n\n## Why\nPeople forget user names. See [the shop docs](../api.md).', 'Accepted'],
+    ['0002-orders-are-never-deleted.md', '# ADR-0002 · Orders are never deleted\n\n**Status:** Proposed\n\n## Decision\nAn order is marked cancelled; its row stays.', 'Proposed'],
+  ] },
+  { id: 'design', name: 'Design system', docs: [
+    ['buttons.md', '# Buttons\n\nOne main button per screen. Its text says what happens next.\n\n- Never grey out a button without saying why.', null],
+    ['colour.md', '# Colour\n\nColour is never the only way to tell things apart.', null],
+  ] },
+].map((t) => ({ ...t, docs: t.docs.map(([name, text, status]) => ({ name, path: `docs/${t.id === 'adr' ? 'adr' : 'design'}/${name}`, version: sha('d'), title: text.match(/^# (.+)$/m)[1], status, text, url: `https://github.com/${REPO}/blob/main/docs/${t.id === 'adr' ? 'adr' : 'design'}/${name}` })) }));
+
 const CLOSED = { state: 'CLOSED', stateReason: 'COMPLETED', closedAt: hours(20) };
 
 export function demoProject() {
@@ -41,6 +52,7 @@ export function demoProject() {
     github: () => ({
       readme: { path: 'README.md', url: `https://github.com/${REPO}/blob/main/README.md`, body: '# Demo shop\n\nAn invented web shop, to show how the board works.\n\n| Part | What it does |\n|---|---|\n| `web` | The shop itself |\n| `api` | Orders and accounts, see [the docs](docs/api.md) |\n' },
       map: { url: `https://github.com/${REPO}/blob/main/docs/map.md`, text: MAP },
+      docs: DOCS,
       external: {},
       issues: [
         issue(1, 'DEMO-1 · Project skeleton', CLOSED),

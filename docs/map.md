@@ -1,0 +1,82 @@
+# Wanneer het bord ververst
+1. **GitHub lezen.** Hoogstens eens per minuut leest de server de issues, pull requests, checks, documenten en de kaart van het project.
+2. **Deze computer lezen.** De server leest de sessies van Claude desktop, en de briefs, plannen en rapporten in de map data.
+3. **Tonen.** De pagina zet alles in tabs, per project.
+
+# Wanneer de gebruiker beslist
+A. **Mergen.** De gebruiker keurt een pull request goed; de server kijkt alles opnieuw na en merget.
+B. **Fix vragen.** De gebruiker kiest bevindingen; de server bewaart die op deze computer en de lead stuurt ze door.
+
+# Parts
+
+## GitHub
+De repository van het project: issues, pull requests, checks en documenten.
+- place: left, outside
+
+## Claude desktop
+Waar de agents werken; zijn sessiebestanden zeggen wie aan welk ticket werkt.
+- place: left, outside
+
+## Gebruiker
+Kijkt op het bord en beslist met de knoppen.
+- place: left, outside
+
+## Server van het bord
+Leest alles, voegt het samen en schrijft alleen na een klik.
+- place: middle
+- steps: 1 2 A B
+- technical: server.mjs, src/
+- does: Kijkt bij elke klik alles opnieuw na op verse gegevens.
+- never: Luistert naar een andere computer.
+- never: Verandert iets zonder klik.
+- from GitHub: issues, pull requests, documenten [1]
+- from Claude desktop: sessies [2]
+- to GitHub: merge, labels, gesloten meldingen [A]
+- to Pagina van het bord: alles per project [3]
+- to Gegevens op deze computer: fixverzoeken [B]
+- text: [README, What the board reads](../README.md)
+
+## Pagina van het bord
+Toont het werk in tabs en stuurt de klikken van de gebruiker naar de server.
+- place: middle
+- steps: 3
+- technical: public/
+- from Gebruiker: klikken [A]
+
+## Board
+De tickets in kolommen, van Brief tot Done, per epic.
+- place: in Pagina van het bord
+- technical: src/board.mjs
+
+## Home en Specs
+Waar het project om gaat, wat er wacht, en de kaart van hoe het werkt.
+- place: in Pagina van het bord
+
+## Documenten
+De tabs ADR en Design system: de besluiten en designregels van het project, alleen lezen.
+- place: in Pagina van het bord
+- stories: AB
+
+## Gegevens op deze computer
+Projecten, briefs, plannen, handoffs, rapporten en fixverzoeken.
+- place: right
+- technical: config.json, data/
+- never: Komt in git: git negeert deze bestanden.
+
+## Team
+De lead en de andere rollen, met hun regels en het commando team.mjs.
+- place: right
+- technical: team/, team.mjs
+- from Gegevens op deze computer: briefs, plannen, handoffs, fixverzoeken
+- text: [README, The team](../README.md)
+
+# Decisions
+- D1 Server van het bord: Kan iemand anders bij het bord? Nee. De server luistert alleen op deze computer en weigert andere hostnamen en klikken van andere pagina's.
+- D2 Server van het bord: Verandert het bord iets zonder dat ik klik? Nee. Alleen na een klik, en de server kijkt eerst alles opnieuw na.
+- D3 Gegevens op deze computer: Komen mijn briefs, plannen en rapporten op GitHub? Nee. Ze staan in data/ en config.json, en git negeert die.
+- D4 Board: Kan het bord mergen als een check faalt? Nee. Alleen als het rapport over de nieuwste commit gaat, alle checks slagen en er geen conflict is.
+- D9 Documenten: Waar komen de ADR's en designregels vandaan? Van de standaardbranch op GitHub: docs/adr/ en docs/design/, één bestand per besluit of regel.
+
+# Open questions
+- Documenten: Hoe gaat wijzigen straks, als een project zijn ADR's uit een ander document maakt? [gap]
+- Claude desktop: Blijven de sessiebestanden leesbaar na een update van Claude desktop? [gap]
