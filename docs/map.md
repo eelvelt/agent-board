@@ -31,7 +31,7 @@ Leest alles, voegt het samen en schrijft alleen na een klik.
 - never: Verandert iets zonder klik.
 - from GitHub: issues, pull requests, documenten [1]
 - from Claude desktop: sessies [2]
-- to GitHub: merge, labels, gesloten meldingen [A]
+- to GitHub: merge [A]
 - to Pagina van het bord: alles per project [3]
 - to Gegevens op deze computer: fixverzoeken [B]
 - text: [README, What the board reads](../README.md)
