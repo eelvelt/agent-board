@@ -1,5 +1,6 @@
 // Turns GitHub issues, pull requests, sessions and review reports into board cards.
 // Pure functions only: no network, no disk. The tests cover this file.
+import { isLoneFeedback } from './feedback.mjs';
 
 export const COLUMNS = [
   { id: 'brief', title: 'Brief', hint: 'Agree what it is, and what it is not' },
@@ -166,7 +167,7 @@ export function buildBoard({ repo, issues, prs, sessions: all, reports, briefs =
   };
 
   // A PR belongs to the issues it closes. One that closes none goes by the keys its title starts with.
-  const numberOf = new Map(issues.filter((i) => !isEpic(i)).map((i) => [splitTitle(i.title).key, i.number]));
+  const numberOf = new Map(issues.filter((i) => !isEpic(i) && !isLoneFeedback(i)).map((i) => [splitTitle(i.title).key, i.number]));
   const ticketsOf = new Map(
     prs.map((p) => {
       const closes = p.closes.filter((n) => byNumber.has(n));
@@ -179,8 +180,9 @@ export function buildBoard({ repo, issues, prs, sessions: all, reports, briefs =
       .filter((p) => ticketsOf.get(p).includes(n))
       .sort((a, b) => (b.state === 'OPEN') - (a.state === 'OPEN') || b.number - a.number);
 
+  // A report from the app is no card until it is a ticket; it has its own tab.
   const cards = issues
-    .filter((i) => !isEpic(i))
+    .filter((i) => !isEpic(i) && !isLoneFeedback(i))
     .map((issue) => {
       const { key, name } = splitTitle(issue.title);
       const mine = prsFor(issue.number);

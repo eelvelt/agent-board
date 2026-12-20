@@ -53,6 +53,7 @@ export function demoProject() {
       readme: { path: 'README.md', url: `https://github.com/${REPO}/blob/main/README.md`, body: '# Demo shop\n\nAn invented web shop, to show how the board works.\n\n| Part | What it does |\n|---|---|\n| `web` | The shop itself |\n| `api` | Orders and accounts, see [the docs](docs/api.md) |\n' },
       map: { url: `https://github.com/${REPO}/blob/main/docs/map.md`, text: MAP },
       docs: DOCS,
+      isPrivate: true,
       external: {},
       issues: [
         issue(1, 'DEMO-1 · Project skeleton', CLOSED),
@@ -62,6 +63,12 @@ export function demoProject() {
         issue(5, 'DEMO-5 · Search in orders', { body: '**Depends on:** #1' }),
         issue(6, 'DEMO-6 · Email notifications', { labels: ['brief'], body: 'What it is: one email per new order.\n\nWhat it is not: a template editor.' }),
         issue(7, 'DEMO-7 · Audit log', { body: '**Depends on:** #2, #3' }),
+        issue(9, 'Checkout button is cut off on a small phone', { labels: ['feedback', 'kind:bug', 'level:high', 'env:web'], body: '**What happened**\n\nThe pay button is half hidden on a small phone.\n\n- Reported by user u-4821\n- Steps: add something to the cart, open checkout.', createdAt: hours(30) }),
+        issue(10, 'Search should remember my last query', { labels: ['feedback', 'kind:idea', 'level:low', 'env:web'], body: 'I search for the same thing every day. Could it remember it?\n\nReported by user u-1177.', createdAt: hours(28) }),
+        issue(13, 'Order list is slow after 100 orders', { labels: ['feedback', 'kind:bug', 'level:medium', 'env:api', 'status:accepted'], body: 'The list takes several seconds.\n\nReported by user u-3050.', createdAt: hours(40) }),
+        issue(14, 'FB-14 · Dark mode', { labels: ['feedback', 'kind:idea', 'level:low', 'env:web', 'status:ticket'], body: 'Please add a dark mode.\n\nReported by user u-2209.', createdAt: hours(45) }),
+        issue(15, 'Wrong total on the invoice', { labels: ['feedback', 'kind:bug', 'level:high', 'env:api'], state: 'CLOSED', stateReason: 'COMPLETED', closedAt: hours(10), body: 'The invoice total ignored the discount.\n\nReported by user u-9001.', createdAt: hours(60) }),
+        issue(16, 'Add a mascot', { labels: ['feedback', 'kind:idea', 'level:low', 'env:web', 'status:rejected'], state: 'CLOSED', stateReason: 'NOT_PLANNED', closedAt: hours(12), body: 'A mascot would be fun.\n\nReported by user u-5512.', createdAt: hours(55) }),
         issue(8, 'DEMO · First release', { labels: ['epic'], body: '## Basics\n\n- [ ] #1\n- [ ] #2\n- [ ] #3\n\n## Extras\n\n- [ ] #4\n- [ ] #5\n- [ ] #7' }),
       ],
       prs: [

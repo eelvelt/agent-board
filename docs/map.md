@@ -29,7 +29,7 @@ Leest alles, voegt het samen en schrijft alleen na een klik.
 - does: Kijkt bij elke klik alles opnieuw na op verse gegevens.
 - never: Luistert naar een andere computer.
 - never: Verandert iets zonder klik.
-- from GitHub: issues, pull requests, documenten [1]
+- from GitHub: issues, pull requests, documenten, of de repository besloten is [1]
 - from Claude desktop: sessies [2]
 - to GitHub: merge [A]
 - to Pagina van het bord: alles per project [3]
@@ -51,6 +51,13 @@ De tickets in kolommen, van Brief tot Done, per epic.
 ## Home en Specs
 Waar het project om gaat, wat er wacht, en de kaart van hoe het werkt.
 - place: in Pagina van het bord
+
+## Feedback
+De meldingen uit de app van een project in kolommen: Nieuw, Geaccepteerd, In behandeling, Klaar, en opgevouwen Afgewezen. Alleen lezen, en alleen als de repository besloten is en er minstens één melding is.
+- place: in Pagina van het bord
+- technical: src/feedback.mjs, public/feedback.js
+- never: Toont meldingen van een openbare repository.
+- stories: AB
 
 ## Documenten
 De tabs ADR en Design system: de besluiten en designregels van het project, alleen lezen.
@@ -76,6 +83,7 @@ De lead en de andere rollen, met hun regels en het commando team.mjs.
 - D3 Gegevens op deze computer: Komen mijn briefs, plannen en rapporten op GitHub? Nee. Ze staan in data/ en config.json, en git negeert die.
 - D4 Board: Kan het bord mergen als een check faalt? Nee. Alleen als het rapport over de nieuwste commit gaat, alle checks slagen en er geen conflict is.
 - D9 Documenten: Waar komen de ADR's en designregels vandaan? Van de standaardbranch op GitHub: docs/adr/ en docs/design/, één bestand per besluit of regel.
+- D10 Feedback: Staan de meldingen van mijn app op een openbare pagina? Nee. Alleen als GitHub zegt dat de repository besloten is; anders is er geen tab, ook niet met meldingen.
 
 # Open questions
 - Documenten: Hoe gaat wijzigen straks, als een project zijn ADR's uit een ander document maakt? [gap]

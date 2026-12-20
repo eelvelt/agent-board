@@ -118,3 +118,12 @@ test('text from GitHub cannot add HTML or script links', () => {
   assert.match(html, /<strong>bold<\/strong>/);
   assert.match(html, /href="https:\/\/github.com\/a\/b\/issues\/4"/);
 });
+
+test('a report from the app is no card, on Board or in Stories, until it is a ticket', () => {
+  const report = issue(5, 'Button is cut off', { labels: ['feedback'] });
+  const ticket = issue(6, 'FB-6 · Dark mode', { labels: ['feedback', 'status:ticket'] });
+  const epic = issue(8, 'E · Release', { labels: ['epic'], body: '## Basics\n\n- [ ] #5\n- [ ] #6' });
+  const b = board({ issues: [report, ticket, epic] });
+  assert.deepEqual(b.cards.map((c) => c.number), [6]);
+  assert.equal(b.cards[0].column, 'ready');
+});

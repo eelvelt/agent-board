@@ -94,7 +94,7 @@ async function graphql(query, vars, account) {
   }
 }
 
-const ISSUES = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+const ISSUES = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){isPrivate
   issues(first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor}
     nodes{number title url state stateReason body createdAt updatedAt closedAt labels(first:20){nodes{name}}
       subIssues(first:50){nodes{number repository{nameWithOwner}}}}}}}`;
@@ -112,7 +112,9 @@ async function pages(query, repo, field, account) {
   const out = [];
   let after = null;
   do {
-    const page = (await graphql(query, { owner, name, after }, account)).repository[field];
+    const repository = (await graphql(query, { owner, name, after }, account)).repository;
+    out.isPrivate ??= repository.isPrivate;
+    const page = repository[field];
     out.push(...page.nodes);
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
   } while (after);
@@ -122,6 +124,8 @@ async function pages(query, repo, field, account) {
 export async function readRepo(repo, account) {
   const [issues, prs] = await Promise.all([pages(ISSUES, repo, 'issues', account), pages(PRS, repo, 'pullRequests', account)]);
   return {
+    // Only a repository that says it is private may show its reports.
+    isPrivate: issues.isPrivate === true,
     issues: issues.map((i) => ({
       ...i,
       labels: i.labels.nodes.map((l) => l.name),

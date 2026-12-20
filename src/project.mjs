@@ -19,9 +19,9 @@ export function mapOf({ repo }, map, draft) {
 }
 
 export async function readGitHub({ repo, account }) {
-  if (!repo) return { issues: [], prs: [], external: {}, readme: null, map: null, docs: [] };
-  const [{ issues, prs }, readme, map, docs] = await Promise.all([readRepo(repo, account), readReadme(repo, account), readMap(repo, account), readDocs(repo, account)]);
-  return { issues, prs, readme, map, docs, external: await readExternal(externalRefs(issues, repo), account) };
+  if (!repo) return { issues: [], prs: [], isPrivate: false, external: {}, readme: null, map: null, docs: [] };
+  const [{ issues, prs, isPrivate }, readme, map, docs] = await Promise.all([readRepo(repo, account), readReadme(repo, account), readMap(repo, account), readDocs(repo, account)]);
+  return { issues, prs, isPrivate, readme, map, docs, external: await readExternal(externalRefs(issues, repo), account) };
 }
 
 export async function readLocal(project, root) {
