@@ -7,6 +7,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixInstructions, fixRequest, mergeBlocks, reviewedSignal, squashMessage } from './src/actions.mjs';
 import { buildBoard } from './src/board.mjs';
+import { buildFeedback } from './src/feedback.mjs';
 import { addFile, MAX_FILE, readDiagram, removeFile } from './src/files.mjs';
 import { readFixes, removeFix, writeFix } from './src/fixes.mjs';
 import { commitMessages, mergePr, readAccounts } from './src/github.mjs';
@@ -56,7 +57,7 @@ async function projectData(project, force) {
   const problems = [...local.problems];
   if (gh.error) problems.push(gh.error);
   if (!local.found) problems.push('No Claude desktop sessions were found on this computer, so tickets show no agent.');
-  const { issues = [], prs = [], external = {}, readme = null, map = null, docs = [] } = gh.data ?? {};
+  const { issues = [], prs = [], isPrivate = false, external = {}, readme = null, map = null, docs = [] } = gh.data ?? {};
   const board = buildBoard({ repo: project.repo ?? '', issues, prs, external, sessions: local.sessions, reports: local.reports, briefs: local.briefs, fixes: local.fixes });
   for (const card of board.cards) {
     if (card.column === 'review') card.mergeBlocks = mergeBlocks(card.pr, card.report);
@@ -72,6 +73,7 @@ async function projectData(project, force) {
     projects: projects.map(({ id, name }) => ({ id, name })),
     readme,
     docs,
+    feedback: buildFeedback({ issues, isPrivate, cards: board.cards }),
     map: mapOf(project, map, local.mapDraft),
     briefs: local.briefs.map(({ slug, name, status, epic, body, files = [], updatedAt }) => ({ slug, name, status, epic, body, files, updatedAt })),
     plans: local.plans,

@@ -1,6 +1,7 @@
 import { firstParagraph, points, question, readBrief, storyOf, things } from './brief.js';
 import { diagramHtml, kindOf } from './diagrams.js';
 import { docsHtml } from './docs.js';
+import { feedbackHtml } from './feedback.js';
 import { esc, markdown, safeUrl } from './markdown.js';
 import { specsHtml } from './specs.js';
 
@@ -18,7 +19,8 @@ const VIEWS = [
 /** The tabs of the project on screen: after Specs come the ones for its documents, if it has any. */
 const viewsOf = (project) => {
   const docs = state.data && state.data.id === project ? (state.data.docs ?? []) : [];
-  return [...VIEWS.slice(0, 2), ...docs.map((t) => [t.id, t.name]), ...VIEWS.slice(2)];
+  const feedback = state.data && state.data.id === project && state.data.feedback ? [['feedback', 'Feedback']] : [];
+  return [...VIEWS.slice(0, 2), ...docs.map((t) => [t.id, t.name]), VIEWS[2], ...feedback, ...VIEWS.slice(3)];
 };
 
 const state = { projects: [], data: null, seen: '', failed: null };
@@ -815,7 +817,8 @@ const drawDocs = (d, r) => {
   if (docQueryFor !== `${r.project}/${r.view}`) [docQuery, docQueryFor] = ['', `${r.project}/${r.view}`];
   return docsHtml(d, r, d.docs.find((t) => t.id === r.view), route().item, docQuery, { ic, href });
 };
-const drawView = (d, r) => ({ home: homeHtml, specs: drawSpecs, board: boardHtml, stories: storiesHtml, designs: designsHtml })[r.view]?.(d, r) ?? drawDocs(d, r);
+const drawFeedback = (d, r) => feedbackHtml(d, r, d.feedback, route().item, Object.fromEntries(d.columns.map((c) => [c.id, c.title])), { ic, href });
+const drawView = (d, r) => ({ home: homeHtml, specs: drawSpecs, feedback: drawFeedback, board: boardHtml, stories: storiesHtml, designs: designsHtml })[r.view]?.(d, r) ?? drawDocs(d, r);
 
 function render() {
   const r = route();

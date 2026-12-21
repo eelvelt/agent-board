@@ -542,3 +542,13 @@ a.m-part:hover strong, .m-hit:hover strong { text-decoration: underline; }
 .docs-list a { display: flex; gap: .6rem; align-items: baseline; justify-content: space-between; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); text-decoration: none; }
 .docs-list a:hover { border-color: var(--link); }
 .docs-meta { margin: 0; }
+
+/* Feedback */
+.feedback { display: grid; gap: 1rem; }
+.fb-cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; align-items: start; }
+.fb-col { background: var(--col); border-radius: 8px; padding: .5rem; min-width: 0; }
+.fb-col h2 { font-size: 1rem; display: flex; justify-content: space-between; gap: .5rem; }
+.fb-col .cards, .fb-rejected .cards { display: grid; gap: .4rem; list-style: none; padding: 0; margin: .4rem 0 0; }
+.fb-rejected { background: var(--col); border-radius: 8px; padding: .5rem .75rem; }
+.fb-rejected summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 52rem) { .fb-cols { grid-template-columns: minmax(0, 1fr); } }

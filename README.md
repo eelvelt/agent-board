@@ -73,6 +73,10 @@ The tabs ADR and Design system come after Specs, and only for a project that has
 - A document that is too big, or not text, shows only its title and a link.
 - The tabs only read. Changing or removing a document is not in the board yet.
 
+## Feedback
+
+The tab Feedback comes after Board, only when GitHub says the repository is private and it has at least one issue with the label `feedback`. A public repository never gets it, even with such issues. The columns come from the issue itself: New (open, no `status:` label), Accepted (`status:accepted`), In progress (`status:ticket`, with the column of that ticket on Board), Done (closed as completed), and Rejected, folded under the columns (closed as not planned, or `status:rejected`). The labels `kind:`, `level:` and `env:` show as tags. A click opens the whole text. A feedback issue without `status:ticket` is no card on Board or Stories, and not in `node team.mjs status`. This tab only reads; deciding comes later.
+
 ## Where a ticket stands
 
 | Column | When |
