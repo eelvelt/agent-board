@@ -32,6 +32,7 @@ Leest alles, voegt het samen en schrijft alleen na een klik.
 - from GitHub: issues, pull requests, documenten, of de repository besloten is [1]
 - from Claude desktop: sessies [2]
 - to GitHub: merge [A]
+- to GitHub: accepteren of afwijzen van een melding
 - to Pagina van het bord: alles per project [3]
 - to Gegevens op deze computer: fixverzoeken [B]
 - text: [README, What the board reads](../README.md)
@@ -53,9 +54,9 @@ Waar het project om gaat, wat er wacht, en de kaart van hoe het werkt.
 - place: in Pagina van het bord
 
 ## Feedback
-De meldingen uit de app van een project in kolommen: Nieuw, Geaccepteerd, In behandeling, Klaar, en opgevouwen Afgewezen. Alleen lezen, en alleen als de repository besloten is en er minstens één melding is.
+De meldingen uit de app van een project in kolommen: Nieuw, Geaccepteerd, In behandeling, Klaar, en opgevouwen Afgewezen. De gebruiker accepteert of wijst af (met reden) en bepaalt de volgorde van Geaccepteerd. Alleen als de repository besloten is en er minstens één melding is.
 - place: in Pagina van het bord
-- technical: src/feedback.mjs, public/feedback.js
+- technical: src/feedback.mjs, src/order.mjs, public/feedback.js
 - never: Toont meldingen van een openbare repository.
 - stories: AB
 

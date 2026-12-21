@@ -3,16 +3,38 @@ import { esc, markdown } from './markdown.js';
 
 const tags = (x) => [x.kind, x.level, x.env].filter(Boolean).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
 
-/** `f`: { columns, rejected, items }. `ticketColumns`: board column titles by id. `ui`: href(route), ic(name). */
+const MAX_REASON = 300;
+
+/** `f`: { columns, rejected, items }. `ticketColumns`: board column titles by id. `ui`: href(route), ic(name), fb: { rejecting, reason, error, busy }. */
 export function feedbackHtml(d, r, f, item, ticketColumns, ui) {
   if (!f) return `<div class="docs"><p class="empty">This project has no reports.</p></div>`;
   const open = item && f.items.find((x) => String(x.number) === item);
   if (open) return openHtml(d, r, open, ticketColumns, ui);
-  const card = (x) => `<li><a class="card" href="${esc(ui.href({ project: r.project, view: 'feedback', item: String(x.number) }))}">
+  const fb = ui.fb ?? {};
+  const accepted = f.items.filter((x) => x.column === 'accepted');
+  const btn = (act, x, label, extra = '') => `<button type="button" class="${act === 'accept' ? '' : 'quiet'}" data-fb="${act}" data-n="${x.number}"${fb.busy ? ' disabled' : ''}${extra}>${label}</button>`;
+  const move = (x, dir) => {
+    const at = accepted.indexOf(x);
+    const off = fb.busy || (dir === 'up' ? at === 0 : at === accepted.length - 1);
+    return `<button type="button" class="quiet" data-fb="${dir}" data-n="${x.number}"${off ? ' disabled' : ''} aria-label="Move ${dir === 'up' ? 'up' : 'down'}: ${esc(x.name)}">${dir === 'up' ? '↑' : '↓'}</button>`;
+  };
+  const actions = (x) => {
+    if (x.column === 'new') return `${btn('accept', x, 'Accept')}${btn('reject', x, 'Reject')}`;
+    if (x.column === 'accepted') return `${move(x, 'up')}${move(x, 'down')}${btn('reject', x, 'Reject')}`;
+    return '';
+  };
+  const form = (x) => fb.rejecting !== x.number ? '' : `<form class="fb-reject" data-fb-form="${x.number}">
+      <label for="fb-reason">Why do you reject it?</label>
+      <input id="fb-reason" name="reason" maxlength="${MAX_REASON}" value="${esc(fb.reason ?? '')}" autocomplete="off" required>
+      <p class="hint">This goes on the issue on GitHub, so write no names.</p>
+      ${fb.error ? `<p class="notice" role="alert">${esc(fb.error)}</p>` : ''}
+      <div class="fb-actions"><button type="submit"${fb.busy ? ' disabled' : ''}>Reject it</button><button type="button" class="quiet" data-fb="cancel">Cancel</button></div></form>`;
+  const card = (x) => `<li class="fb-item" data-n="${x.number}"${x.column === 'accepted' ? ' draggable="true"' : ''}><a class="card" href="${esc(ui.href({ project: r.project, view: 'feedback', item: String(x.number) }))}">
     <span class="name">${esc(x.name)}</span>
-    <span class="tags">${tags(x)}${x.ticket ? `<span class="tag">Ticket: ${esc(ticketColumns[x.ticket.column] ?? x.ticket.column)}</span>` : ''}</span></a></li>`;
+    <span class="tags">${tags(x)}${x.ticket ? `<span class="tag">Ticket: ${esc(ticketColumns[x.ticket.column] ?? x.ticket.column)}</span>` : ''}</span></a>
+    ${actions(x) ? `<div class="fb-actions">${actions(x)}</div>` : ''}${form(x)}</li>`;
   const of = (id) => f.items.filter((x) => x.column === id);
-  const cols = f.columns.map((c) => `<section class="fb-col" aria-label="${esc(c.title)}"><h2>${esc(c.title)} <span class="count">${of(c.id).length}</span></h2><p class="hint">${esc(c.hint)}</p><ul class="cards">${of(c.id).map(card).join('')}</ul></section>`);
+  const cols = f.columns.map((c) => `<section class="fb-col" aria-label="${esc(c.title)}"><h2>${esc(c.title)} <span class="count">${of(c.id).length}</span></h2><p class="hint">${esc(c.hint)}</p><ul class="cards"${c.id === 'accepted' ? ' data-fb-list' : ''}>${of(c.id).map(card).join('')}</ul></section>`);
   const no = of(f.rejected.id);
   return `<div class="feedback"><div class="fb-cols">${cols.join('')}</div>
     <details class="fb-rejected"><summary>${esc(f.rejected.title)} <span class="count">${no.length}</span></summary>${no.length ? `<ul class="cards">${no.map(card).join('')}</ul>` : '<p class="muted">Nothing was rejected.</p>'}</details></div>`;

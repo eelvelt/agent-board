@@ -44,11 +44,20 @@ const CLOSED = { state: 'CLOSED', stateReason: 'COMPLETED', closedAt: hours(20) 
 export function demoProject() {
   const started = Date.now();
   let merged = false;
+  const changed = {}; // report number -> what a click changed
+  const decided = (i) => ({ ...i, ...(changed[i.number] ?? {}) });
   const moved = () => Math.floor((Date.now() - started) / 20_000) % 2 === 1;
   return {
     project: { id: 'demo', name: 'Demo', code: 'D3M0', repo: REPO, dir: '.', designs: null },
     fixes: {},
     merge: () => (merged = true),
+    order: [],
+    decide(number, action, reason) {
+      const i = this.github().issues.find((x) => x.number === number);
+      changed[number] = action === 'accept'
+        ? { labels: [...i.labels, 'status:accepted'] }
+        : { labels: [...i.labels.filter((l) => !l.startsWith('status:')), 'status:rejected'], state: 'CLOSED', stateReason: 'NOT_PLANNED', closedAt: new Date().toISOString(), reason };
+    },
     github: () => ({
       readme: { path: 'README.md', url: `https://github.com/${REPO}/blob/main/README.md`, body: '# Demo shop\n\nAn invented web shop, to show how the board works.\n\n| Part | What it does |\n|---|---|\n| `web` | The shop itself |\n| `api` | Orders and accounts, see [the docs](docs/api.md) |\n' },
       map: { url: `https://github.com/${REPO}/blob/main/docs/map.md`, text: MAP },
@@ -69,8 +78,9 @@ export function demoProject() {
         issue(14, 'FB-14 · Dark mode', { labels: ['feedback', 'kind:idea', 'level:low', 'env:web', 'status:ticket'], body: 'Please add a dark mode.\n\nReported by user u-2209.', createdAt: hours(45) }),
         issue(15, 'Wrong total on the invoice', { labels: ['feedback', 'kind:bug', 'level:high', 'env:api'], state: 'CLOSED', stateReason: 'COMPLETED', closedAt: hours(10), body: 'The invoice total ignored the discount.\n\nReported by user u-9001.', createdAt: hours(60) }),
         issue(16, 'Add a mascot', { labels: ['feedback', 'kind:idea', 'level:low', 'env:web', 'status:rejected'], state: 'CLOSED', stateReason: 'NOT_PLANNED', closedAt: hours(12), body: 'A mascot would be fun.\n\nReported by user u-5512.', createdAt: hours(55) }),
+        issue(17, 'Show the order status in the app', { labels: ['feedback', 'kind:idea', 'level:medium', 'env:web', 'status:accepted'], body: 'I want to see where my order is.\n\nReported by user u-7310.', createdAt: hours(35) }),
         issue(8, 'DEMO · First release', { labels: ['epic'], body: '## Basics\n\n- [ ] #1\n- [ ] #2\n- [ ] #3\n\n## Extras\n\n- [ ] #4\n- [ ] #5\n- [ ] #7' }),
-      ],
+      ].map(decided),
       prs: [
         pull(11, 'DEMO-2 · Sign-in page', { closes: [2], branch: 'feature/demo-2-sign-in', ...(merged ? { state: 'MERGED', mergedAt: new Date().toISOString() } : {}) }),
         ...(moved() ? [pull(12, 'DEMO-5 · Search in orders', { closes: [5], branch: 'feature/demo-5-search', checks: [{ name: 'build', result: 'IN_PROGRESS', url: null }] })] : []),

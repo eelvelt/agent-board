@@ -1,17 +1,19 @@
-// The board's local server. Listens on this computer only. Two things change something, after a
-// click on the page: merging a PR, and writing down which findings must be fixed. The projects window
-// also changes config.json, and Home can add a diagram file to a brief.
+// The board's local server. Listens on this computer only. Three things change something, after a
+// click on the page: merging a PR, writing down which findings must be fixed, and deciding on a report
+// from the app (accept, or reject with a reason; the order of the accepted ones is saved here).
+// The projects window also changes config.json, and Home can add a diagram file to a brief.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixInstructions, fixRequest, mergeBlocks, reviewedSignal, squashMessage } from './src/actions.mjs';
 import { buildBoard } from './src/board.mjs';
-import { buildFeedback } from './src/feedback.mjs';
+import { buildFeedback, cleanOrder, feedbackColumn, cleanReason, feedbackBlocks, mergeOrder } from './src/feedback.mjs';
 import { addFile, MAX_FILE, readDiagram, removeFile } from './src/files.mjs';
 import { readFixes, removeFix, writeFix } from './src/fixes.mjs';
-import { commitMessages, mergePr, readAccounts } from './src/github.mjs';
+import { commitMessages, decideFeedback, mergePr, readAccounts } from './src/github.mjs';
 import { readBriefs, readDesigns } from './src/local.mjs';
+import { readOrder, writeOrder } from './src/order.mjs';
 import { mapOf, readGitHub, readLocal } from './src/project.mjs';
 import { startProject, startSteps } from './src/start.mjs';
 import { accountFor, findClones, nameFor, newProject, put, readConfig, saveProjects } from './src/setup.mjs';
@@ -58,6 +60,7 @@ async function projectData(project, force) {
   if (gh.error) problems.push(gh.error);
   if (!local.found) problems.push('No Claude desktop sessions were found on this computer, so tickets show no agent.');
   const { issues = [], prs = [], isPrivate = false, external = {}, readme = null, map = null, docs = [] } = gh.data ?? {};
+  const order = demo ? demo.order : await readOrder(here, project.id);
   const board = buildBoard({ repo: project.repo ?? '', issues, prs, external, sessions: local.sessions, reports: local.reports, briefs: local.briefs, fixes: local.fixes });
   for (const card of board.cards) {
     if (card.column === 'review') card.mergeBlocks = mergeBlocks(card.pr, card.report);
@@ -73,7 +76,7 @@ async function projectData(project, force) {
     projects: projects.map(({ id, name }) => ({ id, name })),
     readme,
     docs,
-    feedback: buildFeedback({ issues, isPrivate, cards: board.cards }),
+    feedback: buildFeedback({ issues, isPrivate, cards: board.cards, order }),
     map: mapOf(project, map, local.mapDraft),
     briefs: local.briefs.map(({ slug, name, status, epic, body, files = [], updatedAt }) => ({ slug, name, status, epic, body, files, updatedAt })),
     plans: local.plans,
@@ -190,6 +193,58 @@ async function act(project, number, action, body) {
   return { message: 'Merged.' };
 }
 
+const deciding = new Set();
+
+/** Accept or reject a report, or save the order of the accepted ones. Checked again here, on fresh GitHub data. */
+async function decide(project, route, body) {
+  if (!project.repo) throw new Refused('This project has no repository on GitHub.');
+  const entry = await fromGitHub(project, true);
+  if (entry.error) throw new Refused(entry.error);
+  const { issues = [], isPrivate = false } = entry.data ?? {};
+  const reports = issues.filter((i) => i.labels.includes('feedback'));
+  const accepted = () => reports.filter((i) => feedbackColumn(i) === 'accepted').map((i) => i.number);
+
+  if (route.order) {
+    const blocked = feedbackBlocks('order', reports[0] ?? { labels: ['feedback'] }, isPrivate);
+    if (isPrivate !== true) throw new Refused(blocked);
+    let order;
+    try {
+      order = mergeOrder(cleanOrder(body.order), accepted());
+    } catch (e) {
+      throw new Refused(e.message);
+    }
+    if (demo) demo.order = order;
+    else await writeOrder(here, project.id, order);
+    return { message: 'The order is saved on this computer.' };
+  }
+
+  const { number, action } = route;
+  const issue = issues.find((i) => i.number === number);
+  const blocked = feedbackBlocks(action, issue, isPrivate);
+  if (blocked) throw new Refused(blocked);
+  let reason;
+  if (action === 'reject') {
+    try {
+      reason = cleanReason(body.reason);
+    } catch (e) {
+      throw new Refused(e.message);
+    }
+  }
+  const key = `${project.id}/${number}`;
+  if (deciding.has(key)) throw new Refused('This report is being handled already.');
+  deciding.add(key);
+  try {
+    if (demo) demo.decide(number, action, reason);
+    else await decideFeedback(project, { number, action, reason, labels: issue.labels });
+  } catch (e) {
+    throw new Refused(e.message);
+  } finally {
+    deciding.delete(key);
+  }
+  if (!demo) await fromGitHub(project, true);
+  return { message: action === 'accept' ? 'Accepted.' : 'Rejected. The reason is on the issue.' };
+}
+
 const briefOf = async (project, slug) => (await readBriefs(join(here, 'data', project.id, 'briefs'))).find((b) => b.slug === slug);
 
 async function changeFiles(project, slug, action, body) {
@@ -267,11 +322,14 @@ const server = createServer(async (req, res) => {
       if (req.headers.origin !== `http://${req.headers.host}` || req.headers['content-type'] !== 'application/json') return send(res, 403, 'Forbidden');
       const a = /^\/api\/projects\/([\w-]+)\/prs\/(\d+)\/(merge|fix|reviewed|withdraw)$/.exec(path);
       const project = a && projects.find((p) => p.id === a[1]);
+      const fb = /^\/api\/projects\/([\w-]+)\/feedback\/(?:(\d+)\/(accept|reject)|(order))$/.exec(path);
+      const judge = fb && projects.find((p) => p.id === fb[1]);
       const change = !demo && /^\/api\/setup\/(add|new|remove)$/.exec(path)?.[1];
       const f = !demo && /^\/api\/projects\/([\w-]+)\/files\/([^/]+)\/(add|remove)$/.exec(path);
       const owner = f && projects.find((p) => p.id === f[1]);
-      if (!project && !change && !owner) return send(res, 404, 'Not found');
+      if (!project && !change && !owner && !judge) return send(res, 404, 'Not found');
       try {
+        if (judge) return send(res, 200, await decide(judge, fb[4] ? { order: true } : { number: Number(fb[2]), action: fb[3] }, await readBody(req)));
         if (change) return send(res, 200, await changeProjects(change, await readBody(req, change === 'new' ? MAX_FILE * 2 : undefined)));
         // Quotes and line ends take two characters in JSON.
         if (owner) return send(res, 200, await changeFiles(owner, f[2], f[3], await readBody(req, MAX_FILE * 2)));

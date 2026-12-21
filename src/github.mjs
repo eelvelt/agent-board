@@ -1,4 +1,4 @@
-// Talks to GitHub through the GitHub CLI. Everything here reads, except mergePr.
+// Talks to GitHub through the GitHub CLI. Everything here reads, except mergePr and decideFeedback.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { latestChecks } from './board.mjs';
@@ -36,6 +36,42 @@ export async function readAccounts() {
 const lastLine = (e) => (e.stderr || e.message).trim().split('\n').pop();
 
 export const mergeArgs = ({ repo, number, headSha, subject, body }) => ['pr', 'merge', String(number), '--repo', repo, '--squash', '--match-head-commit', headSha, '--subject', subject, '--body', body];
+
+const STATUS_LABELS = {
+  'status:accepted': ['0e8a16', 'Accepted on the agent board'],
+  'status:rejected': ['b60205', 'Rejected on the agent board'],
+};
+
+export const labelArgs = ({ repo, name }) => ['label', 'create', name, '--repo', repo, '--color', STATUS_LABELS[name][0], '--description', STATUS_LABELS[name][1]];
+
+/**
+ * The gh calls for one decision on a report, in order. `labels` are the issue's labels now: only the
+ * other `status:` labels that are on it come off.
+ * accept: label status:accepted. reject: label status:rejected, a comment "Afgewezen: <reason>", closed as not planned.
+ */
+export function feedbackArgs({ repo, number, action, reason, labels = [] }) {
+  const n = String(number);
+  const target = [n, '--repo', repo];
+  const add = action === 'accept' ? 'status:accepted' : 'status:rejected';
+  const off = labels.filter((l) => l.startsWith('status:') && l !== add);
+  const edit = ['issue', 'edit', ...target, '--add-label', add, ...off.flatMap((l) => ['--remove-label', l])];
+  if (action === 'accept') return [edit];
+  return [edit, ['issue', 'comment', ...target, '--body', `Afgewezen: ${reason}`], ['issue', 'close', ...target, '--reason', 'not planned']];
+}
+
+/** Writes one decision on a report to GitHub, as the project's account. Creates the status label first if the repository has none. */
+export async function decideFeedback({ repo, account }, { number, action, reason, labels }) {
+  const name = action === 'accept' ? 'status:accepted' : 'status:rejected';
+  try {
+    await gh(labelArgs({ repo, name }), account).catch((e) => {
+      // Exists already: leave it as it is.
+      if (!/already exists/i.test(e.stderr || e.message)) throw e;
+    });
+    for (const args of feedbackArgs({ repo, number, action, reason, labels })) await gh(args, account);
+  } catch (e) {
+    throw new Error(`GitHub did not take it: ${lastLine(e)}`);
+  }
+}
 
 /** The README as GitHub has it on the default branch, or null. */
 export async function readReadme(repo, account) {
