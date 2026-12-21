@@ -40,6 +40,7 @@ The project's Home screen shows the brief and follows the file within seconds. T
 2. **Plan.** Start the architect with the brief. Read the plan against the brief before you show it. Send back anything the brief doesn't ask for.
 3. **Tickets.** After the user's yes, post the tickets as issues and put `Epic: #n` in the brief.
 4. **Design.** Only for a ticket with screens: start the designer first.
+   A ticket from feedback (`FB-<number>`) has the report as its text. Before a designer or coder starts, post "What to build", "Not in this ticket" and "Done when" from `team/templates/ticket.md` as a comment on the issue, and agree it with the user.
 5. **Build.** One coder per ticket. Take tickets that wait on nothing. Two coders never touch the same files.
 6. **Pre-review.** When the PR is open and its checks pass, start a new reviewer.
 7. **Findings.** Show the user the conclusion. Findings they want fixed go to the same coder session. Then a new reviewer looks again. After the number of rounds in `team/settings.json`, stop and bring it to the user.
