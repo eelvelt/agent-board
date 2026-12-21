@@ -34,7 +34,8 @@ test('labels become kind, level and env; Done shows the newest first', () => {
     isPrivate: true,
     issues: [fb(1, ['kind:bug', 'level:high', 'env:web']), fb(2, [], { ...CLOSED, closedAt: old }), fb(3, [], CLOSED)],
   });
-  assert.deepEqual([f.items[0].kind, f.items[0].level, f.items[0].env], ['bug', 'high', 'web']);
+  const one = f.items.find((x) => x.number === 1);
+  assert.deepEqual([one.kind, one.level, one.env], ['bug', 'high', 'web']);
   assert.deepEqual(f.items.filter((x) => x.column === 'done').map((x) => x.number), [3, 2]);
 });
 
@@ -61,4 +62,10 @@ test('the page shows the four columns, the folded Rejected list, and a report in
   const open = feedbackHtml({ repo: 'example/demo' }, { project: 'demo', view: 'feedback' }, f, '9', {}, ui);
   assert.match(open, /half hidden on a small phone/);
   assert.match(open, /issues\/9/);
+});
+
+test('Done is newest first, also with an open report between two finished ones', () => {
+  const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+  const f = buildFeedback({ isPrivate: true, issues: [fb(1, [], { ...CLOSED, closedAt: ago(50) }), fb(2), fb(3, [], { ...CLOSED, closedAt: ago(1) })] });
+  assert.deepEqual(f.items.filter((x) => x.column === 'done').map((x) => x.number), [3, 1]);
 });

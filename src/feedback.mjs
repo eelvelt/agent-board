@@ -56,6 +56,7 @@ export function buildFeedback({ issues, isPrivate, cards = [] }) {
   if (!items.length) return null;
   const time = (x) => Date.parse((x.column === 'done' || x.column === 'rejected' ? x.closedAt : null) ?? x.createdAt) || 0;
   // Done shows the newest first, like Done on Board. The others keep the order they came in.
-  items.sort((a, b) => (a.column === 'done' && b.column === 'done' ? time(b) - time(a) : a.number - b.number));
+  // Compare the column first, so the order is consistent: an open report between two done ones can't upset it.
+  items.sort((a, b) => (a.column === b.column ? (a.column === 'done' ? time(b) - time(a) : a.number - b.number) : a.column < b.column ? -1 : 1));
   return { columns: FEEDBACK_COLUMNS, rejected: REJECTED, items };
 }
