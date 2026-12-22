@@ -36,7 +36,7 @@ export function feedbackHtml(d, r, f, item, ticketColumns, ui) {
   const of = (id) => f.items.filter((x) => x.column === id);
   const cols = f.columns.map((c) => `<section class="fb-col" aria-label="${esc(c.title)}"><h2>${esc(c.title)} <span class="count">${of(c.id).length}</span></h2><p class="hint">${esc(c.hint)}</p><ul class="cards"${c.id === 'accepted' ? ' data-fb-list' : ''}>${of(c.id).map(card).join('')}</ul></section>`);
   const no = of(f.rejected.id);
-  return `<div class="feedback"><div class="fb-cols">${cols.join('')}</div>
+  return `<div class="feedback">${fb.notice ? `<p class="notice" role="alert">${esc(fb.notice)}</p>` : ''}<div class="fb-cols">${cols.join('')}</div>
     <details class="fb-rejected"><summary>${esc(f.rejected.title)} <span class="count">${no.length}</span></summary>${no.length ? `<ul class="cards">${no.map(card).join('')}</ul>` : '<p class="muted">Nothing was rejected.</p>'}</details></div>`;
 }
 

@@ -834,7 +834,14 @@ function render() {
   const html = drawView(d, base);
   if (html !== viewHtml) {
     viewHtml = html;
+    // A redraw while the reason is being typed keeps the cursor where it was.
+    const typing = document.activeElement?.id === 'fb-reason' ? document.activeElement : null;
+    const caret = typing && [typing.selectionStart, typing.selectionEnd];
     $('view').innerHTML = html;
+    if (typing) {
+      $('fb-reason')?.focus();
+      $('fb-reason')?.setSelectionRange(...caret);
+    }
     for (const x of $('view').querySelectorAll('details')) x.defaultOpen = x.open;
     fit.disconnect();
     for (const t of $('view').querySelectorAll('.thumb')) fit.observe(t);
@@ -899,17 +906,18 @@ async function feedbackAct(path, body, focus) {
   if (fbDraft.busy) return;
   fbDraft.busy = true;
   fbDraft.error = null;
+  fbDraft.notice = null;
   render();
   try {
     const res = await fetch(`/api/projects/${state.data.id}/feedback/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(await res.text());
     $('said').textContent = (await res.json()).message;
-    fbDraft = { rejecting: null, reason: '', error: null, busy: false };
+    fbDraft = { rejecting: null, reason: '', error: null, notice: null, busy: false };
   } catch (e) {
     fbDraft.busy = false;
     const msg = e instanceof TypeError ? 'The board’s server did not answer. Reload the page to see whether it went through.' : e.message;
     if (fbDraft.rejecting != null) fbDraft.error = msg;
-    else $('problems').insertAdjacentHTML('beforeend', `<p class="notice" role="alert">${esc(msg)}</p>`);
+    else fbDraft.notice = msg;
   }
   await load();
   render();
@@ -996,7 +1004,7 @@ $('view').addEventListener('click', async (e) => {
     const act = fb.dataset.fb;
     if (act === 'accept') return feedbackAct(`${n}/accept`, {});
     if (act === 'reject' || act === 'cancel') {
-      fbDraft = { rejecting: act === 'reject' ? n : null, reason: '', error: null, busy: false };
+      fbDraft = { rejecting: act === 'reject' ? n : null, reason: '', error: null, notice: null, busy: false };
       render();
       return $('view').querySelector('#fb-reason')?.focus();
     }

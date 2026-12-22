@@ -130,3 +130,9 @@ test('the page has Accept and Reject on New, and move buttons on Accepted', () =
   assert.match(asking, /write no names/);
   assert.match(asking, /value="a &quot;b&quot;"/);
 });
+
+test('a refusal shows on the Feedback page', () => {
+  const f = buildFeedback({ isPrivate: true, issues: [fb(1)] });
+  const html = feedbackHtml({ repo: 'o/r' }, { project: 'p' }, f, null, {}, { href: () => '#', ic: () => '', fb: { notice: 'Already moved.' } });
+  assert.match(html, /role="alert">Already moved\./);
+});
