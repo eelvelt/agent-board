@@ -817,7 +817,9 @@ const drawDocs = (d, r) => {
   if (docQueryFor !== `${r.project}/${r.view}`) [docQuery, docQueryFor] = ['', `${r.project}/${r.view}`];
   return docsHtml(d, r, d.docs.find((t) => t.id === r.view), route().item, docQuery, { ic, href });
 };
-const drawFeedback = (d, r) => feedbackHtml(d, r, d.feedback, route().item, Object.fromEntries(d.columns.map((c) => [c.id, c.title])), { ic, href });
+// The report that is being rejected, with the reason typed so far.
+let fbDraft = { rejecting: null, reason: '', error: null, busy: false };
+const drawFeedback = (d, r) => feedbackHtml(d, r, d.feedback, route().item, Object.fromEntries(d.columns.map((c) => [c.id, c.title])), { ic, href, fb: fbDraft });
 const drawView = (d, r) => ({ home: homeHtml, specs: drawSpecs, feedback: drawFeedback, board: boardHtml, stories: storiesHtml, designs: designsHtml })[r.view]?.(d, r) ?? drawDocs(d, r);
 
 function render() {
@@ -832,7 +834,14 @@ function render() {
   const html = drawView(d, base);
   if (html !== viewHtml) {
     viewHtml = html;
+    // A redraw while the reason is being typed keeps the cursor where it was.
+    const typing = document.activeElement?.id === 'fb-reason' ? document.activeElement : null;
+    const caret = typing && [typing.selectionStart, typing.selectionEnd];
     $('view').innerHTML = html;
+    if (typing) {
+      $('fb-reason')?.focus();
+      $('fb-reason')?.setSelectionRange(...caret);
+    }
     for (const x of $('view').querySelectorAll('details')) x.defaultOpen = x.open;
     fit.disconnect();
     for (const t of $('view').querySelectorAll('.thumb')) fit.observe(t);
@@ -891,6 +900,35 @@ async function act(card, action) {
   }
   await load();
 }
+
+/** Accept, reject or reorder a report. The server checks everything again on fresh GitHub data. */
+async function feedbackAct(path, body, focus) {
+  if (fbDraft.busy) return;
+  fbDraft.busy = true;
+  fbDraft.error = null;
+  fbDraft.notice = null;
+  render();
+  try {
+    const res = await fetch(`/api/projects/${state.data.id}/feedback/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(await res.text());
+    $('said').textContent = (await res.json()).message;
+    fbDraft = { rejecting: null, reason: '', error: null, notice: null, busy: false };
+  } catch (e) {
+    fbDraft.busy = false;
+    const msg = e instanceof TypeError ? 'The board’s server did not answer. Reload the page to see whether it went through.' : e.message;
+    if (fbDraft.rejecting != null) fbDraft.error = msg;
+    else fbDraft.notice = msg;
+  }
+  await load();
+  render();
+  if (focus) $('view').querySelector(focus)?.focus();
+}
+const acceptedNumbers = () => [...$('view').querySelectorAll('[data-fb-list] > .fb-item')].map((li) => Number(li.dataset.n));
+const moved = (list, n, to) => {
+  const out = list.filter((x) => x !== n);
+  out.splice(to, 0, n);
+  return out;
+};
 
 const closePanel = () => {
   const r = route();
@@ -960,6 +998,24 @@ $('pick-file').addEventListener('change', async (e) => {
   if (file) await changeFile(pickFor, 'add', { name: file.name, text: await textOfFile(file) });
 });
 $('view').addEventListener('click', async (e) => {
+  const fb = e.target.closest('[data-fb]');
+  if (fb) {
+    const n = Number(fb.dataset.n);
+    const act = fb.dataset.fb;
+    if (act === 'accept') return feedbackAct(`${n}/accept`, {});
+    if (act === 'reject' || act === 'cancel') {
+      fbDraft = { rejecting: act === 'reject' ? n : null, reason: '', error: null, notice: null, busy: false };
+      render();
+      return $('view').querySelector('#fb-reason')?.focus();
+    }
+    if (act === 'up' || act === 'down') {
+      const list = acceptedNumbers();
+      const at = list.indexOf(n);
+      const to = act === 'up' ? at - 1 : at + 1;
+      const other = act === 'up' ? 'down' : 'up';
+      return feedbackAct('order', { order: moved(list, n, to) }, `[data-fb="${to === 0 || to === list.length - 1 ? other : act}"][data-n="${n}"]`);
+    }
+  }
   const add = e.target.closest('[data-add-file]');
   if (add) return pickFile(add.dataset.addFile);
   if (e.target.closest('[data-connect]')) return openSetup({ connect: { id: state.data.id, name: state.data.name } });
@@ -989,7 +1045,45 @@ $('view').addEventListener('click', (e) => {
   const fold = e.target.closest('[data-fold]')?.dataset.fold;
   if (fold) for (const lane of $('view').querySelectorAll('.lane')) lane.open = fold === 'expand';
 });
+$('view').addEventListener('submit', (e) => {
+  const form = e.target.closest('[data-fb-form]');
+  if (!form) return;
+  e.preventDefault();
+  fbDraft.reason = form.elements.reason.value;
+  feedbackAct(`${form.dataset.fbForm}/reject`, { reason: fbDraft.reason });
+});
+// Dragging inside Accepted. The buttons do the same for the keyboard.
+let dragging = null;
+$('view').addEventListener('dragstart', (e) => {
+  const li = e.target.closest?.('[data-fb-list] > .fb-item');
+  if (!li) return;
+  dragging = Number(li.dataset.n);
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', String(dragging));
+  li.classList.add('dragging');
+});
+$('view').addEventListener('dragover', (e) => {
+  const li = dragging != null && e.target.closest?.('[data-fb-list] > .fb-item');
+  if (!li) return;
+  e.preventDefault();
+  for (const x of $('view').querySelectorAll('.over')) x.classList.remove('over');
+  li.classList.add('over');
+});
+$('view').addEventListener('dragend', () => {
+  dragging = null;
+  for (const x of $('view').querySelectorAll('.over, .dragging')) x.classList.remove('over', 'dragging');
+});
+$('view').addEventListener('drop', (e) => {
+  const li = dragging != null && e.target.closest?.('[data-fb-list] > .fb-item');
+  if (!li) return;
+  e.preventDefault();
+  const list = acceptedNumbers();
+  const [n, to] = [dragging, list.indexOf(Number(li.dataset.n))];
+  dragging = null;
+  if (n !== Number(li.dataset.n)) feedbackAct('order', { order: moved(list, n, to) }, `.fb-item[data-n="${n}"] .card`);
+});
 $('view').addEventListener('input', (e) => {
+  if (e.target.id === 'fb-reason') fbDraft.reason = e.target.value;
   if (e.target.id !== 'doc-q') return;
   docQuery = e.target.value;
   const caret = e.target.selectionStart;

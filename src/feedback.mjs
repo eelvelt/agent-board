@@ -34,8 +34,9 @@ const nameOf = (title) => title.replaceAll('`', '').replace(/^FB-\d+\s*[·:–-]
  * What the Feedback tab shows, or null. A repository that is not private (or not known to be) gives
  * nothing, even with reports: what people write in an app does not belong on a public page.
  * `cards` are the board's cards, so a report that became a ticket shows where that ticket is.
+ * `order` is the saved order of the accepted reports; one that is not in it comes last.
  */
-export function buildFeedback({ issues, isPrivate, cards = [] }) {
+export function buildFeedback({ issues, isPrivate, cards = [], order = [] }) {
   if (isPrivate !== true) return null;
   const items = issues.filter(isFeedback).map((i) => {
     const card = cards.find((c) => c.number === i.number);
@@ -54,9 +55,51 @@ export function buildFeedback({ issues, isPrivate, cards = [] }) {
     };
   });
   if (!items.length) return null;
+  const rank = new Map(mergeOrder(order, items.filter((x) => x.column === 'accepted').map((x) => x.number)).map((n, i) => [n, i]));
   const time = (x) => Date.parse((x.column === 'done' || x.column === 'rejected' ? x.closedAt : null) ?? x.createdAt) || 0;
   // Done shows the newest first, like Done on Board. The others keep the order they came in.
   // Compare the column first, so the order is consistent: an open report between two done ones can't upset it.
-  items.sort((a, b) => (a.column === b.column ? (a.column === 'done' ? time(b) - time(a) : a.number - b.number) : a.column < b.column ? -1 : 1));
+  items.sort((a, b) => (a.column === b.column ? (a.column === 'done' ? time(b) - time(a) : a.column === 'accepted' ? rank.get(a.number) - rank.get(b.number) : a.number - b.number) : a.column < b.column ? -1 : 1));
   return { columns: FEEDBACK_COLUMNS, rejected: REJECTED, items };
+}
+
+export const MAX_REASON = 300;
+const ACTIONS = { accept: ['new'], reject: ['new', 'accepted'] };
+
+/**
+ * Why a click on a report can't go through, or null. `issue` is the fresh issue from GitHub:
+ * { number, labels, state, stateReason }. Nothing is written to a repository that is not known to be private.
+ */
+export function feedbackBlocks(action, issue, isPrivate) {
+  if (isPrivate !== true) return 'This repository is not private, so the board does not handle reports from it.';
+  if (!issue || !isFeedback(issue)) return 'That issue is not a report from the app.';
+  const column = feedbackColumn(issue);
+  const from = ACTIONS[action];
+  if (!from) return 'The board does not know that click.';
+  if (!from.includes(column)) {
+    return `#${issue.number} is in ${(column === 'rejected' ? REJECTED : FEEDBACK_COLUMNS.find((c) => c.id === column)).title} now. ${action === 'accept' ? 'Only a report in New can be accepted.' : 'Only a report in New or Accepted can be rejected.'} Look at the board again.`;
+  }
+  return null;
+}
+
+/** The reason for a rejection, on one line, or an Error that says what is wrong. */
+export function cleanReason(text) {
+  const reason = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!reason) throw new Error('Say why you reject it. The reason goes on the issue.');
+  if (reason.length > MAX_REASON) throw new Error(`Keep the reason under ${MAX_REASON} characters. It is ${reason.length} now.`);
+  return reason;
+}
+
+/** The saved order, cut to the numbers that are accepted now; accepted ones that were not in it come last, by number. */
+export function mergeOrder(saved, accepted) {
+  const now = new Set(accepted);
+  const kept = [...new Set(Array.isArray(saved) ? saved : [])].filter((n) => now.has(n));
+  const rest = accepted.filter((n) => !kept.includes(n)).sort((a, b) => a - b);
+  return [...kept, ...rest];
+}
+
+/** The order the page asks for: a list of whole numbers, or an Error. */
+export function cleanOrder(list) {
+  if (!Array.isArray(list) || list.length > 500 || !list.every((n) => Number.isInteger(n) && n > 0)) throw new Error('The order is not valid.');
+  return list;
 }

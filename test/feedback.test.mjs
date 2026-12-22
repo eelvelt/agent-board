@@ -69,3 +69,70 @@ test('Done is newest first, also with an open report between two finished ones',
   const f = buildFeedback({ isPrivate: true, issues: [fb(1, [], { ...CLOSED, closedAt: ago(50) }), fb(2), fb(3, [], { ...CLOSED, closedAt: ago(1) })] });
   assert.deepEqual(f.items.filter((x) => x.column === 'done').map((x) => x.number), [3, 1]);
 });
+
+import { cleanOrder, cleanReason, feedbackBlocks, mergeOrder, MAX_REASON } from '../src/feedback.mjs';
+import { feedbackArgs, labelArgs } from '../src/github.mjs';
+
+test('the order keeps what is accepted, drops the rest, and puts new ones last', () => {
+  assert.deepEqual(mergeOrder([5, 3, 9], [3, 5, 7]), [5, 3, 7]);
+  assert.deepEqual(mergeOrder([], [8, 2, 4]), [2, 4, 8]);
+  assert.deepEqual(mergeOrder('x', [1]), [1]);
+  assert.deepEqual(mergeOrder([2, 2, 1], [1, 2]), [2, 1]);
+});
+
+test('accepted reports show in the saved order', () => {
+  const issues = [fb(1, ['status:accepted']), fb(2, ['status:accepted']), fb(3, ['status:accepted'])];
+  const numbers = (order) => buildFeedback({ issues, isPrivate: true, order }).items.map((x) => x.number);
+  assert.deepEqual(numbers([3, 1]), [3, 1, 2]);
+  assert.deepEqual(numbers([]), [1, 2, 3]);
+});
+
+test('cleanOrder and cleanReason refuse what is not valid', () => {
+  assert.throws(() => cleanOrder('1,2'));
+  assert.throws(() => cleanOrder([1, 'a']));
+  assert.deepEqual(cleanOrder([2, 1]), [2, 1]);
+  assert.throws(() => cleanReason('   '), /why/i);
+  assert.throws(() => cleanReason('x'.repeat(MAX_REASON + 1)), /under/);
+  assert.equal(cleanReason(' too \n  late '), 'too late');
+});
+
+test('a click is refused unless the repository is private and the report is in the right column', () => {
+  for (const isPrivate of [false, undefined, 'true']) {
+    for (const action of ['accept', 'reject', 'order']) assert.match(feedbackBlocks(action, fb(1), isPrivate), /not private/);
+  }
+  assert.equal(feedbackBlocks('accept', fb(1), true), null);
+  assert.equal(feedbackBlocks('reject', fb(1, ['status:accepted']), true), null);
+  assert.match(feedbackBlocks('accept', fb(1, ['status:accepted']), true), /Accepted now/);
+  assert.match(feedbackBlocks('reject', fb(1, ['status:ticket']), true), /In progress now/);
+  assert.match(feedbackBlocks('reject', fb(1, [], CLOSED), true), /Done now/);
+  assert.match(feedbackBlocks('accept', issue(1, 'A-1 · Thing'), true), /not a report/);
+  assert.match(feedbackBlocks('accept', undefined, true), /not a report/);
+});
+
+test('the calls to GitHub for accept and reject', () => {
+  assert.deepEqual(feedbackArgs({ repo: 'o/r', number: 4, action: 'accept' }), [['issue', 'edit', '4', '--repo', 'o/r', '--add-label', 'status:accepted']]);
+  assert.deepEqual(feedbackArgs({ repo: 'o/r', number: 4, action: 'reject', reason: 'Not now', labels: ['feedback', 'status:accepted', 'kind:bug'] }), [
+    ['issue', 'edit', '4', '--repo', 'o/r', '--add-label', 'status:rejected', '--remove-label', 'status:accepted'],
+    ['issue', 'comment', '4', '--repo', 'o/r', '--body', 'Afgewezen: Not now'],
+    ['issue', 'close', '4', '--repo', 'o/r', '--reason', 'not planned'],
+  ]);
+  assert.deepEqual(labelArgs({ repo: 'o/r', name: 'status:accepted' }).slice(0, 5), ['label', 'create', 'status:accepted', '--repo', 'o/r']);
+});
+
+test('the page has Accept and Reject on New, and move buttons on Accepted', () => {
+  const f = buildFeedback({ isPrivate: true, issues: [fb(1), fb(2, ['status:accepted']), fb(3, ['status:accepted'])] });
+  const html = feedbackHtml({ repo: 'o/r' }, { project: 'p' }, f, null, {}, { href: () => '#', ic: () => '', fb: {} });
+  assert.match(html, /data-fb="accept" data-n="1"/);
+  assert.match(html, /data-fb="reject" data-n="2"/);
+  assert.match(html, /data-fb="up" data-n="2" disabled/);
+  assert.match(html, /data-fb="down" data-n="2"(?! disabled)/);
+  const asking = feedbackHtml({ repo: 'o/r' }, { project: 'p' }, f, null, {}, { href: () => '#', ic: () => '', fb: { rejecting: 1, reason: 'a "b"' } });
+  assert.match(asking, /write no names/);
+  assert.match(asking, /value="a &quot;b&quot;"/);
+});
+
+test('a refusal shows on the Feedback page', () => {
+  const f = buildFeedback({ isPrivate: true, issues: [fb(1)] });
+  const html = feedbackHtml({ repo: 'o/r' }, { project: 'p' }, f, null, {}, { href: () => '#', ic: () => '', fb: { notice: 'Already moved.' } });
+  assert.match(html, /role="alert">Already moved\./);
+});

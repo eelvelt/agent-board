@@ -75,7 +75,15 @@ The tabs ADR and Design system come after Specs, and only for a project that has
 
 ## Feedback
 
-The tab Feedback comes after Board, only when GitHub says the repository is private and it has at least one issue with the label `feedback`. A public repository never gets it, even with such issues. The columns come from the issue itself: New (open, no `status:` label), Accepted (`status:accepted`), In progress (`status:ticket`, with the column of that ticket on Board), Done (closed as completed), and Rejected, folded under the columns (closed as not planned, or `status:rejected`). The labels `kind:`, `level:` and `env:` show as tags. A click opens the whole text. A feedback issue without `status:ticket` is no card on Board or Stories, and not in `node team.mjs status`. This tab only reads; deciding comes later.
+The tab Feedback comes after Board, only when GitHub says the repository is private and it has at least one issue with the label `feedback`. A public repository never gets it, even with such issues. The columns come from the issue itself: New (open, no `status:` label), Accepted (`status:accepted`), In progress (`status:ticket`, with the column of that ticket on Board), Done (closed as completed), and Rejected, folded under the columns (closed as not planned, or `status:rejected`). The labels `kind:`, `level:` and `env:` show as tags. A click opens the whole text. A feedback issue without `status:ticket` is no card on Board or Stories, and not in `node team.mjs status`. 
+
+**Deciding.** A report in New has **Accept** and **Reject**; one in Accepted has **Reject** too. The server checks again on fresh GitHub data that the repository is private and the report is in the right column, and refuses a click on a public repository.
+
+- **Accept** puts the label `status:accepted` on the issue.
+- **Reject** asks for a reason (at most 300 characters). It goes on GitHub as the comment `Afgewezen: <reason>`, so write no names. The issue gets `status:rejected` (other `status:` labels come off) and is closed as not planned. To bring one back, reopen it on GitHub and remove the label.
+- A `status:` label that the repository does not have yet is created by the same click.
+- Both write as the project's `account`. Nothing else on the issue changes, and the board never touches the title.
+- **Order.** Drag the cards in Accepted, or use the up and down buttons (for the keyboard). The order is a list of numbers in `data/<project>/feedback-order.json`, on this computer only. An accepted report that is not in it comes last, and numbers that are no longer accepted are dropped.
 
 ## Where a ticket stands
 
