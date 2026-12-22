@@ -901,7 +901,7 @@ async function act(card, action) {
   await load();
 }
 
-/** Accept, reject or reorder a report. The server checks everything again on fresh GitHub data. */
+/** Accept, reject, make a ticket of, or reorder a report. The server checks everything again on fresh GitHub data. */
 async function feedbackAct(path, body, focus) {
   if (fbDraft.busy) return;
   fbDraft.busy = true;
@@ -1002,7 +1002,7 @@ $('view').addEventListener('click', async (e) => {
   if (fb) {
     const n = Number(fb.dataset.n);
     const act = fb.dataset.fb;
-    if (act === 'accept') return feedbackAct(`${n}/accept`, {});
+    if (act === 'accept' || act === 'ticket') return feedbackAct(`${n}/${act}`, {});
     if (act === 'reject' || act === 'cancel') {
       fbDraft = { rejecting: act === 'reject' ? n : null, reason: '', error: null, notice: null, busy: false };
       render();

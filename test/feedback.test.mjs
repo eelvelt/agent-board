@@ -119,6 +119,34 @@ test('the calls to GitHub for accept and reject', () => {
   assert.deepEqual(labelArgs({ repo: 'o/r', name: 'status:accepted' }).slice(0, 5), ['label', 'create', 'status:accepted', '--repo', 'o/r']);
 });
 
+test('the calls to GitHub for a ticket: one edit, the title only without a key', () => {
+  assert.deepEqual(feedbackArgs({ repo: 'o/r', number: 4, action: 'ticket', title: 'Dark mode', labels: ['feedback', 'status:accepted', 'kind:idea'] }), [
+    ['issue', 'edit', '4', '--repo', 'o/r', '--add-label', 'status:ticket', '--remove-label', 'status:accepted', '--title', 'FB-4 · Dark mode'],
+  ]);
+  assert.deepEqual(feedbackArgs({ repo: 'o/r', number: 4, action: 'ticket', title: 'DM-2 · Dark mode', labels: ['feedback', 'status:accepted'] }), [
+    ['issue', 'edit', '4', '--repo', 'o/r', '--add-label', 'status:ticket', '--remove-label', 'status:accepted'],
+  ]);
+  for (const args of feedbackArgs({ repo: 'o/mine', number: 4, action: 'ticket', title: 'x', labels: [] })) assert.equal(args[args.indexOf('--repo') + 1], 'o/mine');
+  assert.deepEqual(labelArgs({ repo: 'o/r', name: 'status:ticket' }).slice(0, 5), ['label', 'create', 'status:ticket', '--repo', 'o/r']);
+});
+
+test('a ticket is made only from an accepted report, in a private repository', () => {
+  assert.equal(feedbackBlocks('ticket', fb(1, ['status:accepted']), true), null);
+  assert.match(feedbackBlocks('ticket', fb(1, ['status:accepted']), false), /not private/);
+  assert.match(feedbackBlocks('ticket', fb(1, ['status:accepted']), undefined), /not private/);
+  assert.match(feedbackBlocks('ticket', fb(1), true), /New now.*Only a report in Accepted/);
+  assert.match(feedbackBlocks('ticket', fb(1, ['status:ticket']), true), /In progress now/);
+  assert.match(feedbackBlocks('ticket', fb(1, ['status:accepted'], CLOSED), true), /Done now/);
+  assert.match(feedbackBlocks('ticket', issue(1, 'A-1 · Thing', { labels: ['status:accepted'] }), true), /not a report/);
+});
+
+test('Accepted has a Make ticket button, the other columns have none', () => {
+  const f = buildFeedback({ isPrivate: true, issues: [fb(1), fb(2, ['status:accepted']), fb(3, ['status:ticket'])] });
+  const html = feedbackHtml({ repo: 'o/r' }, { project: 'p' }, f, null, {}, { href: () => '#', ic: () => '', fb: {} });
+  assert.match(html, /data-fb="ticket" data-n="2"[^>]*>Make ticket</);
+  assert.doesNotMatch(html, /data-fb="ticket" data-n="[13]"/);
+});
+
 test('the page has Accept and Reject on New, and move buttons on Accepted', () => {
   const f = buildFeedback({ isPrivate: true, issues: [fb(1), fb(2, ['status:accepted']), fb(3, ['status:accepted'])] });
   const html = feedbackHtml({ repo: 'o/r' }, { project: 'p' }, f, null, {}, { href: () => '#', ic: () => '', fb: {} });

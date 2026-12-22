@@ -1,7 +1,7 @@
 // Talks to GitHub through the GitHub CLI. Everything here reads, except mergePr and decideFeedback.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { latestChecks } from './board.mjs';
+import { latestChecks, splitTitle } from './board.mjs';
 import { docsQuery, readDocs as docsFrom } from './docs.mjs';
 
 const run = promisify(execFile);
@@ -40,6 +40,7 @@ export const mergeArgs = ({ repo, number, headSha, subject, body }) => ['pr', 'm
 const STATUS_LABELS = {
   'status:accepted': ['0e8a16', 'Accepted on the agent board'],
   'status:rejected': ['b60205', 'Rejected on the agent board'],
+  'status:ticket': ['1d76db', 'Made a ticket on the agent board'],
 };
 
 export const labelArgs = ({ repo, name }) => ['label', 'create', name, '--repo', repo, '--color', STATUS_LABELS[name][0], '--description', STATUS_LABELS[name][1]];
@@ -47,27 +48,29 @@ export const labelArgs = ({ repo, name }) => ['label', 'create', name, '--repo',
 /**
  * The gh calls for one decision on a report, in order. `labels` are the issue's labels now: only the
  * other `status:` labels that are on it come off.
- * accept: label status:accepted. reject: label status:rejected, a comment "Afgewezen: <reason>", closed as not planned.
+ * accept: label status:accepted. ticket: label status:ticket, status:accepted off, FB-<number> in the title when it has no key. reject: label status:rejected, a comment "Afgewezen: <reason>", closed as not planned.
  */
-export function feedbackArgs({ repo, number, action, reason, labels = [] }) {
+export function feedbackArgs({ repo, number, action, reason, title = '', labels = [] }) {
   const n = String(number);
   const target = [n, '--repo', repo];
-  const add = action === 'accept' ? 'status:accepted' : 'status:rejected';
+  const add = { accept: 'status:accepted', reject: 'status:rejected', ticket: 'status:ticket' }[action];
   const off = labels.filter((l) => l.startsWith('status:') && l !== add);
   const edit = ['issue', 'edit', ...target, '--add-label', add, ...off.flatMap((l) => ['--remove-label', l])];
+  // A ticket is the same issue. It gets the key FB-<number> in front of its title, unless it has a key already.
+  if (action === 'ticket') return [splitTitle(title).key ? edit : [...edit, '--title', `FB-${number} · ${title.replaceAll('`', '').trim()}`]];
   if (action === 'accept') return [edit];
   return [edit, ['issue', 'comment', ...target, '--body', `Afgewezen: ${reason}`], ['issue', 'close', ...target, '--reason', 'not planned']];
 }
 
 /** Writes one decision on a report to GitHub, as the project's account. Creates the status label first if the repository has none. */
-export async function decideFeedback({ repo, account }, { number, action, reason, labels }) {
-  const name = action === 'accept' ? 'status:accepted' : 'status:rejected';
+export async function decideFeedback({ repo, account }, { number, action, reason, title, labels }) {
+  const name = { accept: 'status:accepted', reject: 'status:rejected', ticket: 'status:ticket' }[action];
   try {
     await gh(labelArgs({ repo, name }), account).catch((e) => {
       // Exists already: leave it as it is.
       if (!/already exists/i.test(e.stderr || e.message)) throw e;
     });
-    for (const args of feedbackArgs({ repo, number, action, reason, labels })) await gh(args, account);
+    for (const args of feedbackArgs({ repo, number, action, reason, title, labels })) await gh(args, account);
   } catch (e) {
     throw new Error(`GitHub did not take it: ${lastLine(e)}`);
   }

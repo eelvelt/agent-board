@@ -45,7 +45,9 @@ export function demoProject() {
   const started = Date.now();
   let merged = false;
   const changed = {}; // report number -> what a click changed
-  const decided = (i) => ({ ...i, ...(changed[i.number] ?? {}) });
+  const ticketAt = {}; // report number -> when it became a ticket
+  const built = (n) => ticketAt[n] && Date.now() - ticketAt[n] > 20_000;
+  const decided = (i) => ({ ...i, ...(changed[i.number] ?? {}), ...(built(i.number) ? { state: 'CLOSED', stateReason: 'COMPLETED', closedAt: new Date(ticketAt[i.number] + 20_000).toISOString() } : {}) });
   const moved = () => Math.floor((Date.now() - started) / 20_000) % 2 === 1;
   return {
     project: { id: 'demo', name: 'Demo', code: 'D3M0', repo: REPO, dir: '.', designs: null },
@@ -54,6 +56,12 @@ export function demoProject() {
     order: [],
     decide(number, action, reason) {
       const i = this.github().issues.find((x) => x.number === number);
+      if (action === 'ticket') {
+        // Same issue, in the same repository. Twenty seconds later the demo closes it as built, so the report ends up in Done.
+        changed[number] = { title: /^[A-Z][A-Z0-9]*-\d+\s*[·:–-]/.test(i.title) ? i.title : `FB-${number} · ${i.title}`, labels: [...i.labels.filter((l) => !l.startsWith('status:')), 'status:ticket'] };
+        ticketAt[number] = Date.now();
+        return;
+      }
       changed[number] = action === 'accept'
         ? { labels: [...i.labels, 'status:accepted'] }
         : { labels: [...i.labels.filter((l) => !l.startsWith('status:')), 'status:rejected'], state: 'CLOSED', stateReason: 'NOT_PLANNED', closedAt: new Date().toISOString(), reason };

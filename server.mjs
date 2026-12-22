@@ -235,14 +235,20 @@ async function decide(project, route, body) {
   deciding.add(key);
   try {
     if (demo) demo.decide(number, action, reason);
-    else await decideFeedback(project, { number, action, reason, labels: issue.labels });
+    else await decideFeedback(project, { number, action, reason, title: issue.title, labels: issue.labels });
+    // A report that became a ticket leaves the order of the accepted ones.
+    if (action === 'ticket') {
+      const left = (demo ? demo.order : await readOrder(here, project.id)).filter((n) => n !== number);
+      if (demo) demo.order = left;
+      else await writeOrder(here, project.id, left);
+    }
   } catch (e) {
     throw new Refused(e.message);
   } finally {
     deciding.delete(key);
   }
   if (!demo) await fromGitHub(project, true);
-  return { message: action === 'accept' ? 'Accepted.' : 'Rejected. The reason is on the issue.' };
+  return { message: { accept: 'Accepted.', reject: 'Rejected. The reason is on the issue.', ticket: `Made a ticket: FB-${number} is on Board now.` }[action] };
 }
 
 const briefOf = async (project, slug) => (await readBriefs(join(here, 'data', project.id, 'briefs'))).find((b) => b.slug === slug);
@@ -322,7 +328,7 @@ const server = createServer(async (req, res) => {
       if (req.headers.origin !== `http://${req.headers.host}` || req.headers['content-type'] !== 'application/json') return send(res, 403, 'Forbidden');
       const a = /^\/api\/projects\/([\w-]+)\/prs\/(\d+)\/(merge|fix|reviewed|withdraw)$/.exec(path);
       const project = a && projects.find((p) => p.id === a[1]);
-      const fb = /^\/api\/projects\/([\w-]+)\/feedback\/(?:(\d+)\/(accept|reject)|(order))$/.exec(path);
+      const fb = /^\/api\/projects\/([\w-]+)\/feedback\/(?:(\d+)\/(accept|reject|ticket)|(order))$/.exec(path);
       const judge = fb && projects.find((p) => p.id === fb[1]);
       const change = !demo && /^\/api\/setup\/(add|new|remove)$/.exec(path)?.[1];
       const f = !demo && /^\/api\/projects\/([\w-]+)\/files\/([^/]+)\/(add|remove)$/.exec(path);
