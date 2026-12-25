@@ -64,7 +64,8 @@ export function buildFeedback({ issues, isPrivate, cards = [], order = [] }) {
 }
 
 export const MAX_REASON = 300;
-const ACTIONS = { accept: ['new'], reject: ['new', 'accepted'] };
+const ACTIONS = { accept: ['new'], reject: ['new', 'accepted'], ticket: ['accepted'] };
+const ONLY = { accept: 'Only a report in New can be accepted.', reject: 'Only a report in New or Accepted can be rejected.', ticket: 'Only a report in Accepted can become a ticket.' };
 
 /**
  * Why a click on a report can't go through, or null. `issue` is the fresh issue from GitHub:
@@ -77,7 +78,7 @@ export function feedbackBlocks(action, issue, isPrivate) {
   const from = ACTIONS[action];
   if (!from) return 'The board does not know that click.';
   if (!from.includes(column)) {
-    return `#${issue.number} is in ${(column === 'rejected' ? REJECTED : FEEDBACK_COLUMNS.find((c) => c.id === column)).title} now. ${action === 'accept' ? 'Only a report in New can be accepted.' : 'Only a report in New or Accepted can be rejected.'} Look at the board again.`;
+    return `#${issue.number} is in ${(column === 'rejected' ? REJECTED : FEEDBACK_COLUMNS.find((c) => c.id === column)).title} now. ${ONLY[action]} Look at the board again.`;
   }
   return null;
 }

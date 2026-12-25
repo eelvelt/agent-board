@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBoard, checksState, externalRefs, isEpic, keysInTitle, latestChecks, matchSessions, parseDependencies, parseEpic, splitTitle } from '../src/board.mjs';
 import { markdown } from '../public/markdown.js';
+import { findCard } from '../src/team.mjs';
 import { issue, pull, session } from './demo.mjs';
 
 const board = (over) => buildBoard({ repo: 'example/demo', issues: [], prs: [], sessions: [], reports: {}, ...over });
@@ -117,6 +118,25 @@ test('text from GitHub cannot add HTML or script links', () => {
   assert.doesNotMatch(html, /<img|<b>|href="javascript|"onx/);
   assert.match(html, /<strong>bold<\/strong>/);
   assert.match(html, /href="https:\/\/github.com\/a\/b\/issues\/4"/);
+});
+
+test('a ticket made from a report has the key FB-<number>, also when the key is gone from the title', () => {
+  const kept = issue(6, 'FB-6 · Dark mode', { labels: ['feedback', 'status:ticket'] });
+  const bare = issue(7, 'Dark mode', { labels: ['feedback', 'status:ticket'] });
+  const b = board({ issues: [kept, bare] });
+  assert.deepEqual(b.cards.map((c) => c.key), ['FB-6', 'FB-7']);
+  assert.equal(findCard(b.cards, 'FB-7').number, 7);
+  assert.equal(findCard(b.cards, 'fb-6').number, 6);
+  assert.equal(findCard(b.cards, '7').number, 7);
+  assert.equal(findCard(b.cards, '#7').name, 'Dark mode');
+  assert.equal(b.cards[1].column, 'ready');
+});
+
+test('a PR that names FB-<number> belongs to the ticket whose title lost its key', () => {
+  const bare = issue(7, 'Dark mode', { labels: ['feedback', 'status:ticket'] });
+  const b = board({ issues: [bare], prs: [pull(20, 'FB-7 · Dark mode')] });
+  assert.equal(b.cards.length, 1);
+  assert.equal(b.cards[0].pr?.number, 20);
 });
 
 test('a report from the app is no card, on Board or in Stories, until it is a ticket', () => {

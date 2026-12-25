@@ -12,7 +12,7 @@ export function feedbackHtml(d, r, f, item, ticketColumns, ui) {
   if (open) return openHtml(d, r, open, ticketColumns, ui);
   const fb = ui.fb ?? {};
   const accepted = f.items.filter((x) => x.column === 'accepted');
-  const btn = (act, x, label, extra = '') => `<button type="button" class="${act === 'accept' ? '' : 'quiet'}" data-fb="${act}" data-n="${x.number}"${fb.busy ? ' disabled' : ''}${extra}>${label}</button>`;
+  const btn = (act, x, label, extra = '') => `<button type="button" class="${act === 'accept' || act === 'ticket' ? '' : 'quiet'}" data-fb="${act}" data-n="${x.number}"${fb.busy ? ' disabled' : ''}${extra}>${label}</button>`;
   const move = (x, dir) => {
     const at = accepted.indexOf(x);
     const off = fb.busy || (dir === 'up' ? at === 0 : at === accepted.length - 1);
@@ -20,7 +20,7 @@ export function feedbackHtml(d, r, f, item, ticketColumns, ui) {
   };
   const actions = (x) => {
     if (x.column === 'new') return `${btn('accept', x, 'Accept')}${btn('reject', x, 'Reject')}`;
-    if (x.column === 'accepted') return `${move(x, 'up')}${move(x, 'down')}${btn('reject', x, 'Reject')}`;
+    if (x.column === 'accepted') return `${move(x, 'up')}${move(x, 'down')}${btn('ticket', x, 'Make ticket')}${btn('reject', x, 'Reject')}`;
     return '';
   };
   const form = (x) => fb.rejecting !== x.number ? '' : `<form class="fb-reject" data-fb-form="${x.number}">

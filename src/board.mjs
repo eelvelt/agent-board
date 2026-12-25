@@ -1,6 +1,6 @@
 // Turns GitHub issues, pull requests, sessions and review reports into board cards.
 // Pure functions only: no network, no disk. The tests cover this file.
-import { isLoneFeedback } from './feedback.mjs';
+import { isLoneFeedback, isTicket } from './feedback.mjs';
 
 export const COLUMNS = [
   { id: 'brief', title: 'Brief', hint: 'Agree what it is, and what it is not' },
@@ -17,6 +17,9 @@ export function splitTitle(title) {
   const m = /^([A-Z][A-Z0-9]*-\d+)\s*[·:–-]\s*(.+)$/.exec(title.trim());
   return m ? { key: m[1], name: m[2] } : { key: null, name: title.trim() };
 }
+
+/** The key of an issue: the one in its title. A ticket made from a report is FB-<number> without one, so it is still found. */
+export const keyOf = (issue) => splitTitle(issue.title).key ?? (isTicket(issue) ? `FB-${issue.number}` : null);
 
 /** Reads the "Depends on:" line. Returns [{ repo, number }], repo null for this repository. */
 export function parseDependencies(body = '') {
@@ -167,7 +170,7 @@ export function buildBoard({ repo, issues, prs, sessions: all, reports, briefs =
   };
 
   // A PR belongs to the issues it closes. One that closes none goes by the keys its title starts with.
-  const numberOf = new Map(issues.filter((i) => !isEpic(i) && !isLoneFeedback(i)).map((i) => [splitTitle(i.title).key, i.number]));
+  const numberOf = new Map(issues.filter((i) => !isEpic(i) && !isLoneFeedback(i)).map((i) => [keyOf(i), i.number]));
   const ticketsOf = new Map(
     prs.map((p) => {
       const closes = p.closes.filter((n) => byNumber.has(n));
@@ -184,7 +187,8 @@ export function buildBoard({ repo, issues, prs, sessions: all, reports, briefs =
   const cards = issues
     .filter((i) => !isEpic(i) && !isLoneFeedback(i))
     .map((issue) => {
-      const { key, name } = splitTitle(issue.title);
+      const { name } = splitTitle(issue.title);
+      const key = keyOf(issue);
       const mine = prsFor(issue.number);
       const pr = mine[0] ?? null;
       const own = matchSessions(sessions, { key, number: issue.number, branches: mine.map((p) => p.branch) });
