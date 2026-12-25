@@ -202,3 +202,5 @@ The list is in `config.json`. If you change that file by hand, start the board a
 ```powershell
 npm test
 ```
+
+Every pull request runs these tests on GitHub, and the board's merge button waits for that check.
