@@ -13,6 +13,7 @@ import { buildFeedback, cleanOrder, feedbackColumn, cleanReason, feedbackBlocks,
 import { addFile, MAX_FILE, readDiagram, removeFile } from './src/files.mjs';
 import { readAnswers, readApprovals, writeAnswer, writeApproval } from './src/answers.mjs';
 import { readFixes, removeFix, writeFix } from './src/fixes.mjs';
+import { askAbout, readRequests, Refused, requestsOnPage, writeRequest } from './src/requests.mjs';
 import { addIdea, commitMessages, decideFeedback, ideaToTicket, mergePr, readAccounts } from './src/github.mjs';
 import { writeIdeaRequest } from './src/idea-requests.mjs';
 import { cleanIdea, ideaBlocks, ideaTicketBlocks } from './src/ideas.mjs';
@@ -57,7 +58,7 @@ async function fromGitHub(project, force) {
 async function projectData(project, force) {
   const [gh, local, designs] = await Promise.all([
     fromGitHub(project, force),
-    demo ? { sessions: demo.sessions(), found: true, reports: demo.reports(), problems: [], briefs: demo.briefs(), fixes: demo.fixes, answers: demo.answers(), approvals: demo.approvals(), plans: demo.plans(), security: demo.security() } : readLocal(project, here),
+    demo ? { sessions: demo.sessions(), found: true, reports: demo.reports(), problems: [], briefs: demo.briefs(), fixes: demo.fixes, answers: demo.answers(), approvals: demo.approvals(), plans: demo.plans(), security: demo.security(), requests: demo.requests() } : readLocal(project, here),
     project.designs ? readDesigns(join(project.dir, project.designs)) : [],
   ]);
   const problems = [...local.problems];
@@ -86,6 +87,8 @@ async function projectData(project, force) {
     // Answers that the lead has put in the brief are no longer shown: the decision is in the brief then.
     briefs: local.briefs.map(({ slug, name, status, epic, body, files = [], updatedAt }) => ({ slug, name, status, epic, body, files, updatedAt, answers: (local.answers[slug] ?? []).filter((a) => a.status === 'new'), approval: local.approvals?.[slug]?.status === 'new' ? local.approvals[slug] : null })),
     plans: local.plans,
+    // Requests to change an ADR or a design rule that have not ended, each with where it stands.
+    requests: requestsOnPage(local.requests, prs),
     securityRole: Boolean(project.roles?.includes('security')),
     // Without the project's data there is no telling which steps are done.
     steps: gh.error ? null : startSteps({ project, cards: board.cards, briefs: local.briefs, plans: local.plans }),
@@ -96,7 +99,6 @@ async function projectData(project, force) {
   };
 }
 
-class Refused extends Error {}
 
 /** What the projects window shows: the projects, and clones that are not on the board yet. */
 async function setup() {
@@ -386,6 +388,16 @@ async function approveBrief(project, slug) {
   }
 }
 
+/** A click on Change, Withdraw or Delete. What it reads and writes is passed in, so a test can use stand-ins. */
+const askForChange = (project, body) =>
+  askAbout({
+    project,
+    body,
+    load: () => fromGitHub(project, true),
+    list: async () => (demo ? demo.requests() : await readRequests(here, project.id)),
+    save: async (request) => (demo ? demo.request(request) : await writeRequest(here, project.id, request)),
+  });
+
 async function readBody(req, max = 20_000) {
   let text = '';
   for await (const chunk of req) {
@@ -457,8 +469,11 @@ const server = createServer(async (req, res) => {
       const typer = idea && projects.find((p) => p.id === idea[1]);
       const ans = /^\/api\/projects\/([\w-]+)\/briefs\/([\w-]+)\/(answer|approve)$/.exec(path);
       const asked = ans && projects.find((p) => p.id === ans[1]);
-      if (!project && !change && !owner && !judge && !asked && !typer) return send(res, 404, 'Not found');
+      const rq = /^\/api\/projects\/([\w-]+)\/requests$/.exec(path);
+      const wanter = rq && projects.find((p) => p.id === rq[1]);
+      if (!project && !change && !owner && !judge && !asked && !typer && !wanter) return send(res, 404, 'Not found');
       try {
+        if (wanter) return send(res, 200, await askForChange(wanter, await readBody(req, 13_000)));
         if (typer && idea[3]) return send(res, 200, await ideaTicket(typer, Number(idea[2])));
         if (typer) return send(res, 200, await typeIdea(typer, await readBody(req, 13_000)));
         if (asked && ans[3] === 'approve') return send(res, 200, await approveBrief(asked, ans[2]));

@@ -25,7 +25,7 @@ const overEffort = (x, lead) => EFFORTS.indexOf(x.effort) > EFFORTS.indexOf(lead
 
 /** What the lead needs to start a role. `target` is a board card, or { brief } for the architect.
  * `parent` is the brief that a ticket comes from, if there is one. */
-export function startInstructions({ role, project, target, settings, boardDir, parent = null, hard = false, earlierReport = false, handoffs = [], mapJob = false, lead = settings.roles.lead, mute = false, securityDoc = false, plan = null, earlierSecurity = false }) {
+export function startInstructions({ role, project, target, settings, boardDir, parent = null, hard = false, earlierReport = false, handoffs = [], mapJob = false, lead = settings.roles.lead, mute = false, securityDoc = false, plan = null, earlierSecurity = false, request = null }) {
   const wrong = settingsProblems({ roles: { '--lead': { model: lead.model, effort: lead.effort } } });
   if (wrong.length) throw new Error(`${wrong.join('. ')}. For example: --lead claude-opus-5-5 medium`);
   const s = settings.roles[role];
@@ -39,7 +39,26 @@ export function startInstructions({ role, project, target, settings, boardDir, p
   const lines = [`You are the ${role} for ${project.name} (${project.repo ? `\`${project.repo}\`` : 'no repository yet'}). Read these first and follow them:`, `- \`${boardDir}/team/rules.md\``, `- \`${boardDir}/team/roles/${role}.md\``, ''];
   let title;
 
-  if (role === 'architect' && mapJob) {
+  if (request) {
+    const who = { adr: 'architect', design: 'designer' }[request.tab];
+    if (role !== who) throw new Error(`A request on the ${request.tab === 'adr' ? 'ADR' : 'Design system'} tab goes to the ${who}: node team.mjs start ${who} ${project.id} request ${request.n}`);
+    if (!['new', 'taken'].includes(request.status)) throw new Error(`Request ${request.n} is ${request.status}, so nobody starts on it.`);
+    const what = {
+      change: `Change the document so it says what the user asked, and change nothing else in it.`,
+      withdraw: 'Withdraw the ADR. It stays: an ADR is never deleted. Give its status line the word this repository uses for withdrawn (look at the other ADRs: "Withdrawn", "Ingetrokken", "Superseded"), and make the first paragraph after the title "Withdrawn on <date>: <their reason>." in the language of the document.',
+      delete: 'Delete the design rule: the file goes, or only the rule the user named.',
+    }[request.kind];
+    title = `Request ${request.n}: ${request.title}`;
+    lines.push(
+      'Of your role file, only "A request from the board" applies now: the steps for a brief and a plan do not.',
+      `Your job now is one request from the board: ${request.kind} the document "${request.title}" (${request.tab === 'adr' ? 'ADR' : 'Design system'} tab), file \`${request.path}\`.`,
+      `${request.kind === 'change' ? 'What should be different' : 'Their reason'}, in the user's words: "${request.text}"`,
+      what,
+      'Does the document say it is generated ("do not edit here", a source named in the README of its folder)? Then make no pull request: stop and tell the lead, who asks the user where the change should go.',
+      'Does `docs/map.md` link to what changes? Then change the map in the same pull request, and check it, in the board folder: `node team.mjs map <project> <the full path of your docs/map.md>`.',
+      `The user's request on the board (request ${request.n}) is the go for one pull request on a branch of its own that does this and nothing else. Put "Request ${request.n}", the file, what they asked and their words in the description of the pull request: the reviewer checks it against that. Never merge: the user merges on GitHub, and only then the board shows the changed document.`,
+    );
+  } else if (role === 'architect' && mapJob) {
     if (!project.repo) throw new Error('Without a repository the map comes with the plan. Start the architect with the brief.');
     title = `Specs map: ${project.name}`;
     lines.push(
@@ -110,7 +129,7 @@ export function startInstructions({ role, project, target, settings, boardDir, p
     lines.push(`Run in \`${boardDir}\`: \`node team.mjs status ${project.id}\``);
   }
 
-  const own = handoffName({ role, card, brief, mapJob });
+  const own = handoffName({ role, card, brief, mapJob, request });
   if (own) {
     const wanted = [own, ...(card ? [card, ...card.dependsOn].flatMap((c) => [ticketName(c), `${ticketName(c)}-design`]) : []), ...(parent ? [`plan-${parent.slug}`] : [])];
     const read = handoffs.filter((h) => wanted.includes(h.slug));
@@ -180,7 +199,8 @@ export function reportProblems(report, pr) {
 
 const ticketName = (c) => String(c.key ?? c.number ?? c.ref ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 /** The file an agent leaves for the next one. The reviewer and the scrum assistant have none. */
-export function handoffName({ role, card, brief, mapJob }) {
+export function handoffName({ role, card, brief, mapJob, request }) {
+  if (request) return `request-${request.n}`;
   if (mapJob) return 'map';
   if (role === 'architect') return `plan-${brief.slug}`;
   if (role === 'designer') return card ? `${ticketName(card)}-design` : `design-${brief.slug}`;
@@ -188,13 +208,14 @@ export function handoffName({ role, card, brief, mapJob }) {
 }
 
 /** What `/team <code>` starts with: where the project is and what the last lead left. */
-export function openText({ answers = [], project, steps, briefs, plans, lead, mapProblems, status, boardDir }) {
+export function openText({ answers = [], requests = [], project, steps, briefs, plans, lead, mapProblems, status, boardDir }) {
   const data = `${boardDir}/data/${project.id}`;
   const out = [`# ${project.name}`, `Code ${project.code ?? '-'}, project ${project.id}, ${project.repo ? `repository ${project.repo} in ${project.dir}` : 'no repository yet'}`, `Data: ${data}`];
   const now = steps?.find((s) => s.current);
   if (now) out.push('', '## Stage', `${steps.map((s) => `${s.done ? '[done]' : s.current ? '[now]' : '[later]'} ${s.short}`).join('  ')}`, `Now: ${now.title}. See "A new project" in team/roles/lead.md.`);
   if (briefs.length) out.push('', '## Briefs', ...briefs.map((b) => `- ${b.name} (${b.status}): ${b.path}`));
   if (answers.length) out.push('', '## Answers and approvals from the board, not handled yet', ...answers.map((a) => `- ${a}`), 'Run `node team.mjs watch` to get them as instructions.')
+  if (requests.length) out.push('', '## Requests from the board to change a decision, not handled yet', ...requests.map((a) => `- ${a}`), 'Run `node team.mjs watch` to get them as instructions. See "A request from the board" in team/roles/lead.md.');
   if (plans.length) out.push('', '## Plans', ...plans.map((p) => `- ${p.slug}: ${data}/plans/${p.slug}/plan.md, ${p.tickets} tickets`));
   if (mapProblems?.length) out.push('', '## Mistakes in the specs map', ...mapProblems.map((p) => `- Line ${p.line}: ${p.text}`));
   out.push('', '## Handoff from the last lead', lead?.trim() || `None yet. ${status ? 'Go by what is below' : 'Start at the beginning'}, and keep one in ${data}/handoffs/lead.md.`);
@@ -212,7 +233,7 @@ const label = (c) => (c.key ? `${c.key} · ${c.name}` : c.name);
 const DAY = 86_400_000;
 
 /** Where a project stands, as text. `before` is { [card id]: column } from the last time. */
-export function statusText({ name, cards, columns, before, answers = [], ideas = [], now = Date.now() }) {
+export function statusText({ name, cards, columns, before, answers = [], ideas = [], requests = [], now = Date.now() }) {
   const title = Object.fromEntries(columns.map((c) => [c.id, c.title]));
   const out = [`# ${name}`, columns.map((c) => `${c.title} ${cards.filter((x) => x.column === c.id).length}`).join(' | ')];
   const add = (head, rows, max = 12) => {
@@ -225,6 +246,7 @@ export function statusText({ name, cards, columns, before, answers = [], ideas =
   ]);
   add('The user answered a question or approved a brief on the board, not handled yet', answers);
   add('Ideas to sort', ideas);
+  add('Requests from the board to change a decision, not handled yet', requests);
   if (before) {
     add('Changed since last time', cards.filter((c) => before[c.id] !== c.column).map((c) => `${label(c)}: ${before[c.id] ? `${title[before[c.id]]} -> ` : 'new in '}${title[c.column]}`));
   }
